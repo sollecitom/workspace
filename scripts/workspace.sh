@@ -398,6 +398,29 @@ apply_base_image_fallback() {
     fi
 }
 
+remove_stale_accepted_vulnerabilities() {
+    local ignore_file=".trivyignore"
+    local stale_files=()
+    local stale_file
+    local id
+
+    [ -f "$ignore_file" ] || return 0
+    while IFS= read -r stale_file; do
+        stale_files+=("$stale_file")
+    done < <(find . -path '*/build/security-scan/stale-accepted-vulnerabilities.txt' -not -path './.gradle/*')
+    [ "${#stale_files[@]}" -gt 0 ] || return 0
+
+    for id in $(sort "${stale_files[@]}" | uniq -c | awk -v scans="${#stale_files[@]}" '$1 == scans { print $2 }'); do
+        awk -v id="$id" '{ entry = $0; sub(/#.*/, "", entry); gsub(/[[:space:]]/, "", entry); if (entry != id) print }' "$ignore_file" > "${ignore_file}.tmp"
+        mv "${ignore_file}.tmp" "$ignore_file"
+        local message="Accepted vulnerability ${id} removed from .trivyignore: no image reports it any more."
+        echo "$message"
+        if [ -n "$pipeline_update_summary_file" ]; then
+            printf '  %s\n' "$message" >> "$pipeline_update_summary_file"
+        fi
+    done
+}
+
 collect_module_summary() {
     if [ -x ./gradlew ]; then
         WORKSPACE_UPDATE_EVENTS_FILE="$workspace_events_file" ./gradlew -q updateSummary 2>/dev/null \
@@ -835,6 +858,7 @@ run_module_pipeline() {
                 summary_file=""
                 if [ "$has_pending_base_image_state" -eq 1 ]; then
                     run_module_build "$module" 1
+                    remove_stale_accepted_vulnerabilities
                 else
                     run_module_build "$module"
                 fi
@@ -843,6 +867,7 @@ run_module_pipeline() {
                 summary_file=""
                 if [ "$has_pending_base_image_state" -eq 1 ]; then
                     run_module_rebuild "$module" 1
+                    remove_stale_accepted_vulnerabilities
                 else
                     run_module_rebuild "$module"
                 fi

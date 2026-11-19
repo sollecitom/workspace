@@ -1,0 +1,30 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+work_dir="$(mktemp -d)"
+trap 'rm -rf "$work_dir"' EXIT
+cd "$work_dir"
+
+pipeline_update_summary_file="$work_dir/summary"
+source <(sed -n '/^remove_stale_accepted_vulnerabilities()/,/^}/p' "$script_dir/workspace.sh")
+
+mkdir -p service/build/security-scan migrator/build/security-scan
+cat > .trivyignore <<'EOF'
+# Accepted vulnerabilities
+CVE-2026-0001 # stale in every image
+CVE-2026-0002 # still reported by the migrator image
+CVE-2026-00011 # shares a prefix with a stale entry
+EOF
+printf 'CVE-2026-0001\nCVE-2026-0002\n' > service/build/security-scan/stale-accepted-vulnerabilities.txt
+printf 'CVE-2026-0001\n' > migrator/build/security-scan/stale-accepted-vulnerabilities.txt
+
+remove_stale_accepted_vulnerabilities > /dev/null
+
+expected='# Accepted vulnerabilities
+CVE-2026-0002 # still reported by the migrator image
+CVE-2026-00011 # shares a prefix with a stale entry'
+[ "$(cat .trivyignore)" = "$expected" ] || { echo "FAIL: unexpected .trivyignore:"; cat .trivyignore; exit 1; }
+grep -q "CVE-2026-0001 removed" "$pipeline_update_summary_file" || { echo "FAIL: removal not reported in the update summary"; exit 1; }
+
+echo "PASS"
