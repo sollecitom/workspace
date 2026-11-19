@@ -240,21 +240,12 @@ fetch_matching_tags() {
     local repository="$1"
     local variant="$2"
     local repo_path
-    local next_url
+    local token
 
     repo_path=$(docker_hub_repository_path "$repository")
-    next_url="https://hub.docker.com/v2/repositories/${repo_path}/tags?page_size=100&name=${variant}"
-
-    while [ -n "$next_url" ]; do
-        local response
-        response=$(curl -fsSL "$next_url")
-        printf '%s' "$response" | jq -r --arg variant "$variant" '
-            .results[]
-            | .name
-            | select(test("^[0-9]+-" + ($variant | gsub("\\."; "\\\\.")) + "$"))
-        '
-        next_url=$(printf '%s' "$response" | jq -r '.next // empty')
-    done
+    token=$(curl -fsSL "https://auth.docker.io/token?service=registry.docker.io&scope=repository:${repo_path}:pull" | jq -r '.token')
+    curl -fsSL -H "Authorization: Bearer ${token}" "https://registry-1.docker.io/v2/${repo_path}/tags/list?n=100000" \
+        | jq -r --arg variant "$variant" '.tags[] | select(test("^[0-9]+-" + ($variant | gsub("\\."; "\\\\.")) + "$"))'
 }
 
 resolve_latest_tag() {
