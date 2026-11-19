@@ -280,7 +280,7 @@ All projects use `gradle/libs.versions.toml` — this is best practice. However:
 
 2. **No JUnit `@Nested` or `@DisplayName`** conventions visible. Not a problem, but Kotlin's backtick-quoted test names (`` `should do something` ``) are more idiomatic than Java-style `testShouldDoSomething`.
 
-3. **Test containers versions are hardcoded** (noted in SUMMARY.md). The version catalog has the library versions, but the container image versions are string constants in Kotlin source.
+3. **Test containers versions are hardcoded**. The version catalog has the library versions, but the container image versions are string constants in Kotlin source.
 
 ---
 
