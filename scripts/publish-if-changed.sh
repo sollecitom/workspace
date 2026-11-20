@@ -31,13 +31,14 @@ restore_original_version() {
 write_tracked_state() {
     local temp_file
     local maven_root
+    local artifact_files
     local artifact_lines
     local artifact_count
     temp_file=$(mktemp "${tracked_state_file}.tmp.XXXXXX")
     maven_root="${HOME}/.m2/repository/$(printf '%s' "$project_group" | tr '.' '/')"
-    artifact_lines=$(
-        find . -path './build/libs/*' -prune -o -path '*/build/libs/*.jar' -type f -print | sort | while read -r build_jar; do
-            local_file_name=$(basename "$build_jar")
+    artifact_files=$(
+        find . -path './build/libs/*' -prune -o -path '*/build/libs/*.jar' -name "*-${target_version}*.jar" -type f -print | sort | while read -r build_jar; do
+            local_file_name=${build_jar##*/}
 
             if [[ "$local_file_name" == *-"${target_version}.jar" ]]; then
                 artifact_id=${local_file_name%"-${target_version}.jar"}
@@ -54,13 +55,10 @@ write_tracked_state() {
             [ -f "$published_jar" ] || continue
 
             if [ -n "$classifier" ]; then
-                identity="${project_group}:${artifact_id}:${classifier}@jar"
+                printf '%s\t%s\n' "${project_group}:${artifact_id}:${classifier}@jar" "$published_jar"
             else
-                identity="${project_group}:${artifact_id}@jar"
+                printf '%s\t%s\n' "${project_group}:${artifact_id}@jar" "$published_jar"
             fi
-
-            sha256=$(shasum -a 256 "$published_jar" | awk '{print $1}')
-            printf '%s|%s\n' "$identity" "$sha256"
 
             # The POM and the Gradle module metadata are where dependency versions live. A dependency-only
             # upgrade leaves the bytecode untouched, so recording jars alone makes the next run report
@@ -70,12 +68,20 @@ write_tracked_state() {
                 for extension in pom module; do
                     published_metadata="${maven_root}/${artifact_id}/${target_version}/${artifact_id}-${target_version}.${extension}"
                     [ -f "$published_metadata" ] || continue
-                    metadata_sha256=$(shasum -a 256 "$published_metadata" | awk '{print $1}')
-                    printf '%s|%s\n' "${project_group}:${artifact_id}@${extension}" "$metadata_sha256"
+                    printf '%s\t%s\n' "${project_group}:${artifact_id}@${extension}" "$published_metadata"
                 done
             fi
-        done | sort -u
+        done
     )
+    artifact_lines=""
+    if [ -n "$artifact_files" ]; then
+        artifact_lines=$(
+            awk -F'\t' 'NR == FNR { hashes[substr($0, 67)] = substr($0, 1, 64); next } { print $1 "|" hashes[$2] }' \
+                <(printf '%s\n' "$artifact_files" | cut -f2 | tr '\n' '\0' | xargs -0 shasum -a 256) \
+                <(printf '%s\n' "$artifact_files") \
+                | sort -u
+        )
+    fi
     artifact_count=$(printf '%s\n' "$artifact_lines" | sed '/^$/d' | wc -l | tr -d ' ')
     {
         echo "publishedVersion=${target_version}"
