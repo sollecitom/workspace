@@ -130,7 +130,7 @@ Docker images built by Jib are scanned for vulnerabilities using Trivy (via Test
 
 - Trivy version and container image versions are managed in `swissknife/container-versions.properties`
 - Update with `just update-container-versions` in swissknife
-- Suppress accepted CVEs in `.trivyignore` per project, one `CVE-ID # reason` line each; `update-workspace` removes an entry once no image in the repo reports its CVE (each scan writes `build/security-scan/stale-accepted-vulnerabilities.txt`, the pipeline removes the IDs common to all of them and reports each in the UPDATE SUMMARY)
+- Suppress accepted CVEs in `.trivyignore` per project, one `CVE-ID # reason` line each; `update-workspace` removes an entry once no image in the repo reports its CVE (each scan writes `build/security-scan/stale-accepted-vulnerabilities.txt`, the pipeline removes the IDs common to all of them and reports each in the UPDATE SUMMARY, or "no stale entries" with the accepted count when there are none)
 - Base Docker images are digest-pinned through repo `gradle.properties` policy fields (`dockerBaseImageVariant=jre` follows Temurin's current Ubuntu LTS, `dockerBaseImageMajor=latest`) and refreshed by `just execute update` or `just update-workspace`, which adopts a newer major when the build passes and falls back otherwise
 - Repo-local container image updates can contribute extra per-repo summary lines through the workspace event-file contract; today only `swissknife` uses that path
 

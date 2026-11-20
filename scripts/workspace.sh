@@ -399,10 +399,13 @@ apply_base_image_fallback() {
 }
 
 remove_stale_accepted_vulnerabilities() {
+    local module="$1"
     local ignore_file=".trivyignore"
     local stale_files=()
     local stale_file
     local id
+    local messages=()
+    local accepted_count
 
     [ -f "$ignore_file" ] || return 0
     while IFS= read -r stale_file; do
@@ -413,12 +416,20 @@ remove_stale_accepted_vulnerabilities() {
     for id in $(sort "${stale_files[@]}" | uniq -c | awk -v scans="${#stale_files[@]}" '$1 == scans { print $2 }'); do
         awk -v id="$id" '{ entry = $0; sub(/#.*/, "", entry); gsub(/[[:space:]]/, "", entry); if (entry != id) print }' "$ignore_file" > "${ignore_file}.tmp"
         mv "${ignore_file}.tmp" "$ignore_file"
-        local message="Accepted vulnerability ${id} removed from .trivyignore: no image reports it any more."
-        echo "$message"
-        if [ -n "$pipeline_update_summary_file" ]; then
-            printf '  %s\n' "$message" >> "$pipeline_update_summary_file"
-        fi
+        messages+=("Accepted vulnerability ${id} removed from .trivyignore: no image reports it any more.")
     done
+    if [ "${#messages[@]}" -eq 0 ]; then
+        accepted_count=$(awk '{ sub(/#.*/, ""); if ($0 ~ /[^[:space:]]/) count++ } END { print count + 0 }' "$ignore_file")
+        messages+=(".trivyignore: no stale entries (${accepted_count} accepted).")
+    fi
+
+    printf '%s\n' "${messages[@]}"
+    [ -n "$pipeline_update_summary_file" ] || return 0
+    if [ "$(tail -n 1 "$pipeline_update_summary_file")" = "${module}: No dependencies were updated." ]; then
+        sed -i '' '$d' "$pipeline_update_summary_file"
+        echo "$module" >> "$pipeline_update_summary_file"
+    fi
+    printf '  %s\n' "${messages[@]}" >> "$pipeline_update_summary_file"
 }
 
 collect_module_summary() {
@@ -858,7 +869,7 @@ run_module_pipeline() {
                 summary_file=""
                 if [ "$has_pending_base_image_state" -eq 1 ]; then
                     run_module_build "$module" 1
-                    remove_stale_accepted_vulnerabilities
+                    remove_stale_accepted_vulnerabilities "$module"
                 else
                     run_module_build "$module"
                 fi
@@ -867,7 +878,7 @@ run_module_pipeline() {
                 summary_file=""
                 if [ "$has_pending_base_image_state" -eq 1 ]; then
                     run_module_rebuild "$module" 1
-                    remove_stale_accepted_vulnerabilities
+                    remove_stale_accepted_vulnerabilities "$module"
                 else
                     run_module_rebuild "$module"
                 fi

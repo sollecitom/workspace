@@ -19,12 +19,24 @@ EOF
 printf 'CVE-2026-0001\nCVE-2026-0002\n' > service/build/security-scan/stale-accepted-vulnerabilities.txt
 printf 'CVE-2026-0001\n' > migrator/build/security-scan/stale-accepted-vulnerabilities.txt
 
-remove_stale_accepted_vulnerabilities > /dev/null
+echo "svc: No dependencies were updated." > "$pipeline_update_summary_file"
+remove_stale_accepted_vulnerabilities svc > /dev/null
 
 expected='# Accepted vulnerabilities
 CVE-2026-0002 # still reported by the migrator image
 CVE-2026-00011 # shares a prefix with a stale entry'
 [ "$(cat .trivyignore)" = "$expected" ] || { echo "FAIL: unexpected .trivyignore:"; cat .trivyignore; exit 1; }
-grep -q "CVE-2026-0001 removed" "$pipeline_update_summary_file" || { echo "FAIL: removal not reported in the update summary"; exit 1; }
+expected_summary='svc
+  Accepted vulnerability CVE-2026-0001 removed from .trivyignore: no image reports it any more.'
+[ "$(cat "$pipeline_update_summary_file")" = "$expected_summary" ] || { echo "FAIL: unexpected update summary:"; cat "$pipeline_update_summary_file"; exit 1; }
+
+: > service/build/security-scan/stale-accepted-vulnerabilities.txt
+echo "other" > "$pipeline_update_summary_file"
+echo "  Dependency x: 1 → 2" >> "$pipeline_update_summary_file"
+remove_stale_accepted_vulnerabilities other > /dev/null
+expected_summary='other
+  Dependency x: 1 → 2
+  .trivyignore: no stale entries (2 accepted).'
+[ "$(cat "$pipeline_update_summary_file")" = "$expected_summary" ] || { echo "FAIL: unexpected update summary when nothing is stale:"; cat "$pipeline_update_summary_file"; exit 1; }
 
 echo "PASS"
