@@ -8,6 +8,13 @@ Apply to everything developed in any project: code, configuration, CLI output, h
   behaviour, dated measurements (they record what was true then).
 - **Sets, not singletons.** Unless the domain makes something one forever (a default), model it as a set of one
   today and many tomorrow: lists in configuration, plural names, code that iterates.
+- **Build for the user's job, not the data.** Start from the job users hire the product for and their
+  circumstances, and shape UIs, workflows, CLIs, configuration and processes around it, instead of exposing the
+  underlying data or knobs to manipulate. It takes more effort and makes far more effective products.
+- **Configuration in two layers.** A declarative intent states what the user cares about (e.g. predictable
+  latency over the lowest average, reads over writes) and resolves to individual settings. Each setting stays
+  changeable on its own where allowed, and an explicit setting wins over intent. Every effective value shows
+  where it came from. The mapping from intent to settings can improve without changing users' files.
 - **No magic values in configuration.** On/off is a union: `name = false`, or `[name] enabled = true` with its
   settings. Durations carry units (`"30m"`, `"6h"`, `"1d"`). No 0, -1 or "" carrying meaning.
 - **Standing concerns on every change:** user experience, reliability, performance, maintainability, security,
