@@ -83,6 +83,8 @@ aliases:
   GPL-2.0-with-classpath-exception: GPL-2.0-with-classpath-exception-2.0
   CDDL+GPL License: LicenseRef-CDDL-GPL
   CDDL/GPLv2+CE: LicenseRef-CDDL-GPL-CE
+  GNU General Public License (GPL), version 2, with the Classpath exception: GPL-2.0-with-classpath-exception-2.0
+  CDDL + GPLv2 with classpath exception: LicenseRef-CDDL-GPL-CE
   Bouncy Castle Licence: LicenseRef-Bouncy-Castle
   Bouncy Castle License: LicenseRef-Bouncy-Castle
   zlib License: Zlib
