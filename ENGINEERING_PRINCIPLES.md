@@ -26,6 +26,48 @@ Apply to everything developed in any project: code, configuration, CLI output, h
 - **Docs follow behaviour:** each batch updates the project's plans and decision records; a changed rule updates
   every doc that states it; plans give each step a status.
 
+# Testing
+
+Each test trades granularity, effectiveness and speed. Spend each where it buys the most, and test nothing twice.
+
+- **Each thing tested once, where it lives.** Behaviour (rules, permissions, validation, what a command changes,
+  ordering and filtering) is proven by black-box specs against the SDK's contract, run by every implementation.
+  Tests above check only what their level adds: UI flow tests check what the screens do with the SDK's answers
+  (what's shown, which call an action makes, how slow and failing calls look); browser journeys check only what
+  needs a real browser (devices and gestures, security policies, accessibility, keyboard-only paths, tabs in sync).
+- **A few smoke journeys on top.** Around 5–10 at steady state, browser-driven, end to end and black box: each uses
+  the whole product as people would, from signing up to deleting the account. Coarse and slow, but when one fails,
+  something real is broken, and the finer tests say what. Only what people can really do: a feature not yet built
+  is left out, never faked. Separate from guided demos, which tell a story at a person's pace and do more than test.
+- **Trimming never leaves a test that can't fail.** A screen still shows what an action did; whatever a removed
+  check covered is proven somewhere named. Watch a new test fail once, with its premise broken, before trusting it.
+- **What's done, apart from how.** A test names the intent (move a unit into another) and checks what follows;
+  each way a person does it (dragging, a button, the keyboard) maps to the SDK call it makes, and runs on the
+  devices that have that way.
+- **No test doubles, no back doors.** Tests go through public contracts only. What only tests need (slow, failing
+  or lost calls; what the app asked) comes from a test SDK: a contract extending the SDK's, implemented around the
+  in-memory implementation. The SDK's contract and its implementations know nothing of testing. The only stand-ins
+  are for platform features a test environment lacks.
+- **Arrange, act, assert,** apart and in that order, one act per test. Tests read as plain stories, and refer to
+  seed data by its part in the story, never by its names.
+
+# UIs over an SDK
+
+- **SDK first.** The UI is built against an SDK: interfaces in a contract package, implementations behind it, in
+  memory with demo data first and over the network later. Only the entry point picks the implementation. The
+  backend is shaped by what the screens needed, and passes the same black-box specs.
+- **The SDK decides; clients do no data work.** Searching, filtering and deciding are queries the implementation
+  answers. The SDK reports each user's permissions, and the UI shows or hides by those alone, never by reasoning
+  about roles. Errors are codes with parameters, which clients put into words; limits are exported constants.
+- **Commands, queries and events.** Commands that create something take a client-chosen request id, so a retry
+  never does it twice. Lists come a page at a time, by position rather than offset, with filters in the query.
+- **Extensions beside the contract, never inside it.** Demo-only commands (moving the clock, signing in as anyone)
+  live in a demo contract that extends the SDK's, and test-only controls in a test contract; the SDK knows neither.
+- **Portable.** The SDK runs unchanged on every client platform (browsers, server runtimes, mobile): no
+  platform-only APIs, checked by its types, with a smoke run on a plain server runtime.
+- **Layers kept apart by lint.** Pages, logic, presentation and styling in separate places, with the rules enforced
+  by the linter rather than remembered.
+
 # Writing proposals and docs
 
 A doc is only as good as the opinions it changes, and it has to be read first. Readability is a requirement.
