@@ -15,8 +15,15 @@ Apply to everything developed in any project: code, configuration, CLI output, h
   latency over the lowest average, reads over writes) and resolves to individual settings. Each setting stays
   changeable on its own where allowed, and an explicit setting wins over intent. Every effective value shows
   where it came from. The mapping from intent to settings can improve without changing users' files.
-- **No magic values in configuration.** On/off is a union: `name = false`, or `[name] enabled = true` with its
-  settings. Durations carry units (`"30m"`, `"6h"`, `"1d"`). No 0, -1 or "" carrying meaning.
+- **No magic values in configuration.** Every choice is a union of cases, each case a structure with room for
+  its own settings; off and automatic are cases too. No booleans, strings, 0, -1 or "" carrying meaning. Durations
+  carry units (`"30m"`, `"6h"`, `"1d"`). Configuration is readable, extensible and versioned, schema and values alike.
+- **Design to minimise the cost of future change.** Version each value and message on its own (implicitly at
+  version 1), so one can evolve, be served old and new side by side, and retire, without the rest. Pass a decision
+  everything it could use in principle, typically all the business information at hand, even when today's logic reads
+  a fraction of it, so changing the logic changes one place, not every call site and the chain of calls to it.
+  For example, a function choosing an operation's idempotency key takes the whole operation, not the partition id
+  it happens to use today.
 - **Standing concerns on every change:** user experience, reliability, performance, maintainability, security,
   compliance. Name the trade-off when one costs another.
 - **CLIs:** a human view on a terminal, machine-readable (tab-separated) when piped, `--json` for programs;
