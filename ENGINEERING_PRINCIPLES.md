@@ -75,6 +75,36 @@ Each test trades granularity, effectiveness and speed. Spend each where it buys 
 - **Layers kept apart by lint.** Pages, logic, presentation and styling in separate places, with the rules enforced
   by the linter rather than remembered.
 
+# Architecture and modules
+
+- **Vertical slices with ports and adapters.** A product splits into slices by what it does, never into
+  horizontal tiers shared by every feature. Inside a slice: its domain, one use case per operation (a small
+  interface each, the application only combining them), driving adapters at the boundary that each depend on
+  the one use case they call, and driven adapters behind ports the slice's domain declares. Slices don't
+  reach into each other; what's truly shared lives in a thin shared kernel.
+- **Segregated interfaces.** Nothing depends on more than it needs: small role interfaces, each handed only to
+  the code that uses it, never a wide context or facade passed everywhere. A consumer's dependencies read as
+  the list of things it actually does.
+- **Components as contract, implementations and specification.** Each component is a contract module, one or
+  more implementation modules, test fixtures, and a test specification every implementation runs. Granular
+  modules are welcome; a module holding only dependencies is fine, and gains code when it needs it.
+- **The compiler forbids what shouldn't happen.** Boundaries are made impossible to cross, not checked
+  afterwards: module dependencies only on contracts, `api` against `implementation` scoping so nothing leaks,
+  implementations `internal` or `private` and built through factories, explicit-API mode on contracts. Tests
+  enforce only what the compiler can't express (naming conventions, required specifications).
+- **A core stays unaware of its adapters.** A product built to host others (a platform, an engine) never
+  names what runs on it; comparisons, compatibility and specifics of a hosted product live in that adapter.
+- **Hot paths stay direct.** Between components on a hot path, calls are direct through their contracts;
+  events and messages are for what's naturally asynchronous, never a layering device.
+- **Identity is explicit and unique.** Every long-lived thing has a unique id (random, ULID or similar), apart
+  from any role or position it holds, and the id shows in logs and diagnostics.
+- **When optimisation forces a trade-off,** favour the most frequent and important operations over rare ones,
+  only when the trade-off is real, and write down the trade-off taken. On small machines, memory held comes
+  before CPU at saturation, which comes before allocation rate.
+
+These shape how anything new is built from now on, not only refactoring: new code goes into this structure as
+it is written.
+
 # Writing proposals and docs
 
 A doc is only as good as the opinions it changes, and it has to be read first. Readability is a requirement.
