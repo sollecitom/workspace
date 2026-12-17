@@ -12,7 +12,7 @@ module_tests_run_now=""
 workspace_events_file=""
 last_recipe_log_file=""
 license_audit_runner_ready=0
-base_image_policy_active=0
+base_image_properties=""
 base_image_follow_latest=0
 base_image_fallback_allowed=0
 base_image_repository=""
@@ -43,6 +43,7 @@ cleanup() {
 
 on_exit() {
     local exit_code="$?"
+    if [ "$exit_code" -ne 0 ]; then restore_base_image_files; fi
     cleanup
     exit "$exit_code"
 }
@@ -85,7 +86,7 @@ append_workspace_event() {
 }
 
 reset_base_image_state() {
-    base_image_policy_active=0
+    base_image_properties=""
     base_image_follow_latest=0
     base_image_fallback_allowed=0
     base_image_repository=""
@@ -107,13 +108,6 @@ reset_base_image_state() {
 ensure_workspace_requirements() {
     local mode="$1"
     bash "$start_dir/scripts/ensure-workspace-requirements.sh" "$mode"
-}
-
-stop_local_gradle_processes() {
-    if [ -x ./gradlew ]; then
-        ./gradlew --stop >/dev/null 2>&1 || true
-    fi
-    pkill -f 'GradleDaemon' >/dev/null 2>&1 || true
 }
 
 base_image_updates_supported() {
@@ -182,13 +176,13 @@ run_just_recipe_with_gradle_lock_retry() {
 
     log_file=$(mktemp)
     last_recipe_log_file="$log_file"
-    printf -v shell_command 'cd %q && just %q' "$(pwd)" "$recipe"
+    printf -v shell_command 'cd %q && just --justfile ./justfile %q' "$(pwd)" "$recipe"
 
     run_command_with_live_logging "$shell_command" "$log_file" && exit_code=0 || exit_code=$?
 
     if [ "$exit_code" -ne 0 ] && grep -q 'Timeout waiting to lock journal cache' "$log_file"; then
-        echo "Gradle cache lock detected while running '$recipe'; stopping daemons and retrying once..."
-        stop_local_gradle_processes
+        echo "Gradle cache lock detected while running '$recipe'; waiting five seconds and retrying once..."
+        sleep 5
         : > "$log_file"
         run_command_with_live_logging "$shell_command" "$log_file" && exit_code=0 || exit_code=$?
     fi
@@ -331,7 +325,6 @@ prepare_base_image_policy() {
         return 0
     fi
 
-    base_image_policy_active=1
     base_image_current_param=$(property_value gradle.properties dockerBaseImageParam)
     current_major=$(image_major_from_ref "$base_image_current_param")
 
@@ -364,7 +357,8 @@ prepare_base_image_policy() {
 
     base_image_candidate_tag="$target_tag"
     base_image_candidate_param=$(resolve_image_reference "$base_image_repository" "$target_tag")
-    set_property_value gradle.properties dockerBaseImageParam "$base_image_candidate_param"
+    base_image_properties="$PWD/gradle.properties"
+    set_property_value "$base_image_properties" dockerBaseImageParam "$base_image_candidate_param"
 
 
     if [ "$base_image_follow_latest" -eq 1 ] && [ -n "$current_major" ] && [ "$base_image_target_major" -gt "$current_major" ]; then
@@ -381,9 +375,17 @@ prepare_base_image_policy() {
 }
 
 restore_base_image_files() {
-    if [ -n "$base_image_gradle_backup" ] && [ -f "$base_image_gradle_backup" ]; then
-        cp "$base_image_gradle_backup" gradle.properties
+    [ -n "$base_image_properties" ] || return 0
+    local pin
+    pin=$(property_value "$base_image_properties" dockerBaseImageParam)
+    if [ "$pin" = "$base_image_candidate_param" ] || [ "$pin" = "$base_image_fallback_param" ]; then
+        if grep -q '^dockerBaseImageParam=' "$base_image_gradle_backup"; then
+            set_property_value "$base_image_properties" dockerBaseImageParam "$base_image_current_param"
+        else
+            sed -i '' '/^dockerBaseImageParam=/d' "$base_image_properties"
+        fi
     fi
+    base_image_properties=""
 }
 
 apply_base_image_fallback() {
@@ -408,12 +410,22 @@ remove_stale_accepted_vulnerabilities() {
     local accepted_count
 
     [ -f "$ignore_file" ] || return 0
-    while IFS= read -r stale_file; do
+    local scan_project scan_projects
+    [ -n "${WORKSPACE_SCAN_RUN:-}" ] || return 0
+    # Each scan project must supply evidence from this update. Ignore orphaned build directories.
+    scan_projects=$(find . \( -name .gradle -o -name .git -o -name build \) -prune -o -path '*/security-scan/build.gradle.kts' -print) || return 1
+    [ -n "$scan_projects" ] || return 0
+    while IFS= read -r scan_project; do
+        stale_file="${scan_project%/*}/build/security-scan/stale-accepted-vulnerabilities.txt"
+        if [ ! -f "$stale_file" ] || [ ! -f "$stale_file.run" ] || [ "$(cat "$stale_file.run")" != "$WORKSPACE_SCAN_RUN" ]; then
+            echo "Skipping exception cleanup for $module. Missing current scan for $scan_project." >&2
+            return 0
+        fi
         stale_files+=("$stale_file")
-    done < <(find . -path '*/build/security-scan/stale-accepted-vulnerabilities.txt' -not -path './.gradle/*')
+    done <<< "$scan_projects"
     [ "${#stale_files[@]}" -gt 0 ] || return 0
 
-    for id in $(sort "${stale_files[@]}" | uniq -c | awk -v scans="${#stale_files[@]}" '$1 == scans { print $2 }'); do
+    for id in $(for stale_file in "${stale_files[@]}"; do sort -u "$stale_file"; done | sort | uniq -c | awk -v scans="${#stale_files[@]}" '$1 == scans { print $2 }'); do
         awk -v id="$id" '{ entry = $0; sub(/#.*/, "", entry); gsub(/[[:space:]]/, "", entry); if (entry != id) print }' "$ignore_file" > "${ignore_file}.tmp"
         mv "${ignore_file}.tmp" "$ignore_file"
         messages+=("Accepted vulnerability ${id} removed from .trivyignore: no image reports it any more.")
@@ -601,7 +613,34 @@ print_summary_box() {
 
 just_recipe_exists() {
     local recipe="$1"
-    just --summary 2>/dev/null | tr ' ' '\n' | grep -Fxq "$recipe"
+    just --justfile ./justfile --summary 2>/dev/null | tr ' ' '\n' | grep -Fxq "$recipe"
+}
+
+validate_workspace_recipes() {
+    local module step recipe directory available
+    for module in $modules; do
+        directory="$start_dir/$module"
+        [ "$module" != workspace ] || directory="$start_dir"
+        [ -f "$directory/justfile" ] || { echo "Missing $directory/justfile" >&2; return 1; }
+        available=$(just --justfile "$directory/justfile" --summary)
+        for step in "$@"; do
+            case "$step" in
+                license-audit*) continue ;;
+                update) recipe=update-all ;;
+                update-internal) recipe=update-internal-dependencies ;;
+                publish)
+                    case " ${WORKSPACE_PRODUCERS:-} " in
+                        *" $module "*) recipe=publish ;;
+                        *) continue ;;
+                    esac ;;
+                *) recipe=$step ;;
+            esac
+            case " $available " in
+                *" $recipe "*) ;;
+                *) echo "Missing recipe $recipe in $directory/justfile" >&2; return 1 ;;
+            esac
+        done
+    done
 }
 
 run_module_pull() {
@@ -609,7 +648,7 @@ run_module_pull() {
     print_header "Pulling" "$module"
     cd_module "$module"
     commit_wip_if_needed "$module"
-    just pull
+    just --justfile ./justfile pull
     echo "✓ $module pulled successfully"
 }
 
@@ -656,7 +695,6 @@ run_module_build() {
     elif apply_base_image_fallback; then
         run_just_recipe_with_gradle_lock_retry build
     else
-        restore_base_image_files
         exit 1
     fi
     if [ -n "$summary_file" ]; then
@@ -667,6 +705,7 @@ run_module_build() {
         clear_workspace_events
         reset_base_image_state
     fi
+    base_image_properties=""
     print_build_test_summary "$module"
     echo "✓ $module built successfully"
 }
@@ -682,13 +721,13 @@ run_module_rebuild() {
     elif apply_base_image_fallback; then
         run_just_recipe_with_gradle_lock_retry rebuild
     else
-        restore_base_image_files
         exit 1
     fi
     if [ "$keep_state" -eq 0 ]; then
         clear_workspace_events
         reset_base_image_state
     fi
+    base_image_properties=""
     print_build_test_summary "$module"
     echo "✓ $module rebuilt successfully"
 }
@@ -709,7 +748,7 @@ run_module_push() {
     local module="$1"
     print_header "Pushing" "$module"
     cd_module "$module"
-    just push
+    just --justfile ./justfile push
     echo "✓ $module pushed successfully"
 }
 
@@ -717,7 +756,7 @@ run_module_cleanup() {
     local module="$1"
     print_header "Cleaning" "$module"
     cd_module "$module"
-    just cleanup
+    just --justfile ./justfile cleanup
     echo "✓ $module cleaned successfully"
 }
 
@@ -931,6 +970,7 @@ run_execute_pipeline() {
     local module_started_at
 
     validate_execute_steps "${steps[@]}"
+    validate_workspace_recipes "${steps[@]}"
 
     if pipeline_includes_step update "${steps[@]}"; then
         ensure_workspace_requirements update
@@ -943,6 +983,7 @@ run_execute_pipeline() {
     pipeline_internal_update_summary_file=""
     if pipeline_includes_step update "${steps[@]}"; then
         pipeline_update_summary_file="$(mktemp "${TMPDIR:-/tmp}/workspace-update-summary.XXXXXX")"
+        export WORKSPACE_SCAN_RUN="${pipeline_update_summary_file##*/}"
     fi
     if pipeline_includes_step update-internal "${steps[@]}"; then
         pipeline_internal_update_summary_file="$(mktemp "${TMPDIR:-/tmp}/workspace-internal-update-summary.XXXXXX")"

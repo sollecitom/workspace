@@ -15,7 +15,10 @@ if [ -z "$max_workers" ]; then
     esac
 fi
 
-exec ./gradlew \
+extra=()
+if [ "${FORCE_LICENSE_AUDIT:-}" = 1 ]; then extra+=(--rerun-tasks); fi
+
+exec ./gradlew ${extra[@]+"${extra[@]}"} \
     --quiet \
     --warning-mode none \
     --no-configuration-cache \

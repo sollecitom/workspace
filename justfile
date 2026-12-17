@@ -70,7 +70,7 @@ cleanup:
     {{ if flag == "" { "just execute update build publish license-audit-compact cleanup" } else if flag == "--no-cache" { "just execute update rebuild publish license-audit-compact cleanup" } else { error("Unknown flag '" + flag + "' (supported: --no-cache)") } }}
 
 @execute +steps:
-    bash ./scripts/workspace.sh execute '{{workspace_and_modules}}' {{steps}}
+    WORKSPACE_PRODUCERS='{{publishable}}' bash ./scripts/workspace.sh execute '{{workspace_and_modules}}' {{steps}}
 
 @install-workspace:
     bash ./scripts/workspace.sh install '{{all_modules}}'

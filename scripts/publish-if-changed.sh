@@ -20,7 +20,6 @@ props_file="gradle.properties"
 state_file="build/publication-state/publication-state.properties"
 tracked_state_file="publication-state.properties"
 original_version=$(grep '^currentVersion=' "$props_file" | cut -d= -f2-)
-project_group=$(grep '^projectGroup=' "$props_file" | cut -d= -f2-)
 
 restore_original_version() {
     if [ -n "${original_version:-}" ] && grep -q '^currentVersion=' "$props_file"; then
@@ -29,72 +28,44 @@ restore_original_version() {
 }
 
 write_tracked_state() {
-    local temp_file
-    local maven_root
-    local artifact_files
-    local artifact_lines
-    local artifact_count
-    temp_file=$(mktemp "${tracked_state_file}.tmp.XXXXXX")
-    maven_root="${HOME}/.m2/repository/$(printf '%s' "$project_group" | tr '.' '/')"
-    artifact_files=$(
-        find . -path './build/libs/*' -prune -o -path '*/build/libs/*.jar' -name "*-${target_version}*.jar" -type f -print | sort | while read -r build_jar; do
-            local_file_name=${build_jar##*/}
+    # Gradle owns the publication inventory. Hash the actual files at the final version,
+    # including metadata regenerated after a version bump.
+    perl - "$state_file" "$tracked_state_file" "$target_version" <<'PERL'
+use strict;
+use warnings;
+use Digest::SHA;
+use File::Temp qw(tempfile);
 
-            if [[ "$local_file_name" == *-"${target_version}.jar" ]]; then
-                artifact_id=${local_file_name%"-${target_version}.jar"}
-                classifier=""
-            elif [[ "$local_file_name" == *-"${target_version}"-*.jar ]]; then
-                artifact_id=${local_file_name%%-"${target_version}"-*}
-                classifier=${local_file_name#"$artifact_id-$target_version-"}
-                classifier=${classifier%.jar}
-            else
-                continue
-            fi
-
-            published_jar="${maven_root}/${artifact_id}/${target_version}/${local_file_name}"
-            [ -f "$published_jar" ] || continue
-
-            if [ -n "$classifier" ]; then
-                printf '%s\t%s\n' "${project_group}:${artifact_id}:${classifier}@jar" "$published_jar"
-            else
-                printf '%s\t%s\n' "${project_group}:${artifact_id}@jar" "$published_jar"
-            fi
-
-            # The POM and the Gradle module metadata are where dependency versions live. A dependency-only
-            # upgrade leaves the bytecode untouched, so recording jars alone makes the next run report
-            # "unchanged" and skip the republish, stranding consumers on the previously published versions.
-            # Recorded once per module, against the main artifact rather than each classifier.
-            if [ -z "$classifier" ]; then
-                for extension in pom module; do
-                    published_metadata="${maven_root}/${artifact_id}/${target_version}/${artifact_id}-${target_version}.${extension}"
-                    [ -f "$published_metadata" ] || continue
-                    printf '%s\t%s\n' "${project_group}:${artifact_id}@${extension}" "$published_metadata"
-                done
-            fi
-        done
-    )
-    artifact_lines=""
-    if [ -n "$artifact_files" ]; then
-        artifact_lines=$(
-            awk -F'\t' 'NR == FNR { hashes[substr($0, 67)] = substr($0, 1, 64); next } { print $1 "|" hashes[$2] }' \
-                <(printf '%s\n' "$artifact_files" | cut -f2 | tr '\n' '\0' | xargs -0 shasum -a 256) \
-                <(printf '%s\n' "$artifact_files") \
-                | sort -u
-        )
-    fi
-    artifact_count=$(printf '%s\n' "$artifact_lines" | sed '/^$/d' | wc -l | tr -d ' ')
-    {
-        echo "publishedVersion=${target_version}"
-        echo "artifactCount=${artifact_count}"
-        index=0
-        while IFS='|' read -r identity sha256; do
-            [ -n "${identity:-}" ] || continue
-            index=$((index + 1))
-            echo "artifact.${index}.identity=${identity}"
-            echo "artifact.${index}.sha256=${sha256}"
-        done <<< "$artifact_lines"
-    } > "$temp_file"
-    mv "$temp_file" "$tracked_state_file"
+my ($state, $tracked, $version) = @ARGV;
+open my $input, '<', $state or die "$state: $!";
+my ($count, %identities);
+while (<$input>) {
+    chomp;
+    $count = $1 if /^trackedArtifactCount=(\d+)$/;
+    if (/^trackedArtifact\.(\d+)\.identity=(.*)$/) {
+        my ($index, $identity) = ($1, $2);
+        $identity =~ s/\\:/:/g;
+        $identities{$index} = $identity;
+    }
+}
+die "Incomplete Gradle publication inventory\n" unless $count && keys(%identities) == $count;
+my @lines = ("publishedVersion=$version", "artifactCount=$count");
+for my $index (1 .. $count) {
+    my $identity = $identities{$index};
+    my ($group, $name, $classifier, $ext) = $identity =~ /^([\w.-]+):([\w.-]+)(?::([\w.-]+))?\@(jar|pom|module)$/;
+    die "Invalid artifact identity: $identity\n" unless defined $ext;
+    $group =~ tr{.}{/};
+    my $suffix = defined $classifier ? "-$classifier" : "";
+    my $path = "$ENV{HOME}/.m2/repository/$group/$name/$version/$name-$version$suffix.$ext";
+    open my $file, '<:raw', $path or die "Missing published artifact $path: $!";
+    my $hash = Digest::SHA->new(256)->addfile($file)->hexdigest;
+    push @lines, "artifact.$index.identity=$identity", "artifact.$index.sha256=$hash";
+}
+my ($output, $temp) = tempfile("$tracked.tmp.XXXXXX", UNLINK => 0);
+print {$output} join("\n", @lines), "\n" or die "$temp: $!";
+close $output or die "$temp: $!";
+rename $temp, $tracked or die "$tracked: $!";
+PERL
 }
 
 ./gradlew writePublicationState

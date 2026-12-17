@@ -150,7 +150,7 @@ rootProject { workspaceRoot ->
         candidateProject.tasks.register("licenseDependencySnapshot") {
             group = "reporting"
             description = "Generates a direct dependency snapshot for ${candidateProject.path}."
-            inputs.property("licenseDependencySnapshotVersion", "1")
+            inputs.property("licenseDependencySnapshotVersion", "2")
             inputs.files(taskInputFilesFor(candidateProject))
             outputs.file(directSnapshotOutputFileFor(candidateProject))
 
@@ -159,7 +159,11 @@ rootProject { workspaceRoot ->
                     "runtimeClasspath",
                     "compileClasspath",
                     "testRuntimeClasspath",
-                    "testCompileClasspath"
+                    "testCompileClasspath",
+                    "securityScanCompileClasspath",
+                    "securityScanRuntimeClasspath",
+                    "containerBasedServiceTestCompileClasspath",
+                    "containerBasedServiceTestRuntimeClasspath"
                 ])
 
                 def outputFile = directSnapshotOutputFileFor(candidateProject)
@@ -307,7 +311,7 @@ rootProject { workspaceRoot ->
     tasks.register("aggregateLicenseDependencySnapshot") {
         group = "reporting"
         description = "Generates an aggregate dependency snapshot for the root project and subprojects."
-        inputs.property("licenseDependencySnapshotVersion", "1")
+        inputs.property("licenseDependencySnapshotVersion", "2")
         inputs.files(taskInputFilesFor(workspaceRoot))
         dependsOn(workspaceRoot.allprojects.collect { it.tasks.named("licenseDependencySnapshot") })
         inputs.files(workspaceRoot.allprojects.collect { directSnapshotOutputFileFor(it) })
@@ -319,13 +323,15 @@ rootProject { workspaceRoot ->
 
             workspaceRoot.allprojects.each { candidateProject ->
                 def directFile = directSnapshotOutputFileFor(candidateProject)
-                if (!directFile.exists()) {
-                    return
-                }
-
                 def parsed = slurper.parse(directFile)
-                def components = parsed.components instanceof List ? parsed.components : []
-                components.each { component ->
+                if (parsed.repo != workspaceRoot.name || parsed.projectPath != candidateProject.path || !(parsed.components instanceof List)) {
+                    throw new GradleException("Invalid license snapshot at ${directFile}")
+                }
+                parsed.components.each { component ->
+                    if (!(component.coordinate instanceof String) || !component.coordinate.trim() ||
+                        !(component.configurations instanceof List) || !component.configurations.every { it instanceof String && it.trim() }) {
+                        throw new GradleException("Invalid license component at ${directFile}")
+                    }
                     def coordinate = component.coordinate as String
                     def configurations = ((component.configurations ?: []) as List).collect { it.toString() }
                     def entry = mergedByCoordinate.computeIfAbsent(coordinate) {

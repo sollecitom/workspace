@@ -85,10 +85,7 @@ When running multiple Gradle builds in sequence (for example, `just execute buil
 Timeout waiting to lock journal cache (.gradle/caches/journal-1)
 ```
 
-**Fix**: Kill all Gradle processes before retrying:
-```bash
-pkill -f "GradleDaemon" 2>/dev/null; pkill -f "gradle" 2>/dev/null; sleep 3
-```
+The runner waits five seconds and retries the affected recipe once. If the lock persists, check the owner PID in the Gradle error before taking action. Other working copies may be running builds.
 
 All workspace repos use `org.gradle.daemon=false` and `kotlin.compiler.execution.strategy=in-process` to avoid daemon accumulation.
 
@@ -122,7 +119,11 @@ Conventions are registered as proper Gradle plugins with IDs:
 | `sollecitom.kotlin-conventions` | Kotlin compiler options (JVM target, context parameters, progressive) |
 | `sollecitom.kotlin-library-conventions` | Composite: kotlin-jvm + java-library + idea + test + minimum-dependency-version + repositories + Java toolchain |
 
-Submodules apply `plugins { id("sollecitom.kotlin-library-conventions") }`. No `buildSrc` or `allprojects` — each module is self-contained.
+Submodules choose a role-specific Kotlin convention. Each inherits the Kotlin library defaults. [Dependency boundaries](gradle-plugins/ARCHITECTURE.md) describes the role list, the automatic `verifyArchitecture` check and the optional `dependencyUsage` report.
+
+Swissknife owns the configuration contracts in `configuration-domain`. Starters use `configuration-http4k` to read configuration and pass an `Environment` to consumers. HTTP-capable service modules use `service-http-domain`. The underlying `service-domain` only exposes lifecycle, identity and technology-independent contracts.
+
+Pillar's service starters can use `CompanyConventions` with `AcmeConventions` or `ExampleConventions`. Other modules use individual conventions. Event handlers and dispatch belong to `messaging-domain`. The processor factories, retry behavior and failure policy belong to `messaging-implementation`.
 
 ## Security Scanning
 
@@ -130,13 +131,13 @@ Docker images built by Jib are scanned for vulnerabilities using Trivy (via Test
 
 - Trivy version and container image versions are managed in `swissknife/container-versions.properties`
 - Update with `just update-container-versions` in swissknife
-- Suppress accepted CVEs in `.trivyignore` per project, one `CVE-ID # reason` line each; `update-workspace` removes an entry once no image in the repo reports its CVE (each scan writes `build/security-scan/stale-accepted-vulnerabilities.txt`, the pipeline removes the IDs common to all of them and reports each in the UPDATE SUMMARY, or "no stale entries" with the accepted count when there are none)
-- Base Docker images are digest-pinned through repo `gradle.properties` policy fields (`dockerBaseImageVariant=jre` follows Temurin's current Ubuntu LTS, `dockerBaseImageMajor=latest`) and refreshed by `just execute update` or `just update-workspace`, which adopts a newer major when the build passes and falls back otherwise
+- Each image verification scans a fresh read-only Docker export and checks its ID against the Jib build. The default Trivy image is digest-pinned in Swissknife. Each accepted CVE in `.trivyignore` needs a reason. Cleanup requires current reports from every scan project in the service repository.
+- The service recipes use digest-pinned Temurin JRE images on UBI 10 Minimal. The `jre-ubi10-minimal` variant avoids the vulnerable Pebble binary in the December 2026 Ubuntu images. The runner restores the original pin if an update or both build attempts fail.
 - Repo-local container image updates can contribute extra per-repo summary lines through the workspace event-file contract; today only `swissknife` uses that path
 
 ## License Audit
 
-`just license-audit` (and `license-audit-compact` in `update-workspace`) checks every external dependency against `policy/license-policy.yml`. The full mechanics, including both caching layers and the known per-project gap, are in README.md under *License Audit*. The rules that matter when changing it:
+`just license-audit` (and `license-audit-compact` in `update-workspace`) checks the external dependencies in the selected configurations against `policy/license-policy.yml`. The full mechanics, including both caching layers and the known per-project gap, are in README.md under *License Audit*. The rules that matter when changing it:
 
 - The dependency list comes from `scripts/cyclonedx-init.gradle`: per-project `licenseDependencySnapshot` tasks merged by a root `aggregateLicenseDependencySnapshot` (and `cyclonedxDirectBom` → `cyclonedxBom` for SBOMs).
 - Caching is two-layered. The audit tool fingerprints the repo's build files before invoking Gradle, then Gradle's up-to-date checks skip unchanged snapshot tasks.

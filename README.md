@@ -35,9 +35,15 @@ The inner loop. Builds every repo in dependency order and publishes producers wh
 
 - updates internal dependency versions from `mavenLocal()`
 - builds every repo
-- publishes internal producers only when their artifacts changed
+- publishes changed producers and repairs missing or mismatched Maven Local files at the tracked version
 
-Deliberately does not pull or clean, to keep the loop short.
+The runner checks each local justfile and its required recipes before the first step. Consumers synchronise internal versions before both build modes. A shared version only advances when each referenced artifact is available locally.
+
+### Service images
+
+The service recipes call `scripts/verify-service-images.sh`. Docker fetches the pinned Temurin image by digest when necessary. Jib builds from that local image. Gradle passes Jib’s manifest digest to container tests and its configuration ID to the scanner. A direct Gradle invocation outside these recipes may use Jib’s registry client.
+
+Each verification runs Trivy on a read-only export and checks the returned image ID. Maintenance removes an accepted CVE only when every service and migrator scan project has a report for the current run and agrees the CVE is absent. Run `bash scripts/test-remove-stale-accepted-vulnerabilities.sh` and `bash scripts/test-workspace-guards.sh` to exercise these checks in temporary directories.
 
 ### Pull And Build Everything
 
@@ -151,7 +157,8 @@ How the dependency list is produced, and when it is regenerated:
   2. Gradle's own up-to-date checks then skip snapshot tasks whose declared inputs did not change, so unchanged projects are not re-resolved.
 - Each aggregate task declares the per-project files it merges as inputs. Without that, a dependency added in a subproject re-runs that subproject's snapshot while the aggregate stays `UP-TO-DATE`, and the audit silently misses the new dependency.
 - Known gap: a per-project task's inputs are its own build files plus the root ones, not the build files of the projects it depends on. If module A depends on module B and B's dependencies change, A's snapshot can list stale versions. The audit uses the union of all snapshots, and B's own snapshot is regenerated, so this shows up as extra old versions rather than unchecked ones. If it ever matters, declare the resolved classpaths themselves as inputs (`inputs.files(configurations.runtimeClasspath, …)`).
-- `FORCE_LICENSE_AUDIT=1 just license-audit` bypasses layer 1. Layer 2 still applies; deleting the repo's `build/reports/license-audit/` bypasses both.
+- `FORCE_LICENSE_AUDIT=1 just license-audit` reruns the Gradle snapshots and parses available POMs again. It can reuse downloaded POM files. The resolver retains parsed decisions only for the duration of the current audit.
+- Snapshots cover standard compile and runtime classpaths for main, test, container service tests and security scans. Missing or malformed component lists fail the audit.
 
 ### Check Requirements
 

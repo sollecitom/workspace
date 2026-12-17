@@ -9,15 +9,27 @@ cd "$work_dir"
 pipeline_update_summary_file="$work_dir/summary"
 source <(sed -n '/^remove_stale_accepted_vulnerabilities()/,/^}/p' "$script_dir/workspace.sh")
 
-mkdir -p service/build/security-scan migrator/build/security-scan
+mkdir -p service/security-scan/build/security-scan migrator/security-scan/build/security-scan
 cat > .trivyignore <<'EOF'
 # Accepted vulnerabilities
 CVE-2026-0001 # stale in every image
 CVE-2026-0002 # still reported by the migrator image
 CVE-2026-00011 # shares a prefix with a stale entry
 EOF
-printf 'CVE-2026-0001\nCVE-2026-0002\n' > service/build/security-scan/stale-accepted-vulnerabilities.txt
-printf 'CVE-2026-0001\n' > migrator/build/security-scan/stale-accepted-vulnerabilities.txt
+printf 'CVE-2026-0001\nCVE-2026-0002\n' > service/security-scan/build/security-scan/stale-accepted-vulnerabilities.txt
+printf 'CVE-2026-0001\n' > migrator/security-scan/build/security-scan/stale-accepted-vulnerabilities.txt
+
+WORKSPACE_SCAN_RUN=fixture
+touch service/security-scan/build.gradle.kts migrator/security-scan/build.gradle.kts
+report=build/security-scan/stale-accepted-vulnerabilities.txt
+echo fixture > "service/security-scan/$report.run"
+cp .trivyignore original
+remove_stale_accepted_vulnerabilities svc
+cmp original .trivyignore
+echo previous > "migrator/security-scan/$report.run"
+remove_stale_accepted_vulnerabilities svc
+cmp original .trivyignore
+echo fixture > "migrator/security-scan/$report.run"
 
 echo "svc: No dependencies were updated." > "$pipeline_update_summary_file"
 remove_stale_accepted_vulnerabilities svc > /dev/null
@@ -30,7 +42,7 @@ expected_summary='svc
   Accepted vulnerability CVE-2026-0001 removed from .trivyignore: no image reports it any more.'
 [ "$(cat "$pipeline_update_summary_file")" = "$expected_summary" ] || { echo "FAIL: unexpected update summary:"; cat "$pipeline_update_summary_file"; exit 1; }
 
-: > service/build/security-scan/stale-accepted-vulnerabilities.txt
+: > service/security-scan/build/security-scan/stale-accepted-vulnerabilities.txt
 echo "other" > "$pipeline_update_summary_file"
 echo "  Dependency x: 1 → 2" >> "$pipeline_update_summary_file"
 remove_stale_accepted_vulnerabilities other > /dev/null

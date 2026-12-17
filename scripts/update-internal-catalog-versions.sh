@@ -88,6 +88,18 @@ for my $version_ref (sort keys %references) {
     my $current = $current_versions{$version_ref};
     next unless compare_versions($target, $current) > 0;
 
+    # A metadata entry alone can outlive the files it describes.
+    for my $coordinate (sort keys %{ $references{$version_ref} }) {
+        my ($group, $artifact) = split /:/, $coordinate, 2;
+        (my $path = $group) =~ tr{.}{/};
+        my $base = "$maven_local/$path/$artifact/$target/$artifact-$target";
+        my @extensions = $artifact =~ /\.gradle\.plugin$/ ? ('pom') : ('pom', 'jar');
+        for my $extension (@extensions) {
+            die "Incomplete publication for '$version_ref': missing $coordinate:$target ($extension)\n"
+                unless -s "$base.$extension";
+        }
+    }
+
     my $line_index = $version_lines{$version_ref};
     $lines[$line_index] =~ s/^(\s*\Q$version_ref\E\s*=\s*)"[^"]+"(\s*(?:#.*)?)$/$1"$target"$2/;
     $current_versions{$version_ref} = $target;
