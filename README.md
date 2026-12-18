@@ -65,6 +65,8 @@ The maintenance pass. Everything `build-workspace` does, plus:
 - runs compact license audits for each repo
 - runs each repo's cleanup policy at the end
 
+The update summary groups each project’s own version and its `sollecitom-*` or `sollecitom.*` dependencies under **Internal projects**. **Other updates** includes third-party dependencies, Gradle, container images and scan notes. Each section preserves workspace order and lists only the repositories with matching entries. Repositories without changes appear once under **Unchanged**.
+
 ### Forcing A Clean Rebuild
 
 All three accept `--no-cache`, which swaps the normal `build` for a `rebuild`

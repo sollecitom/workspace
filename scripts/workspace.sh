@@ -584,6 +584,50 @@ append_module_summary() {
     fi
 }
 
+print_summary_lines() {
+    while IFS= read -r line; do
+        if [[ "$line" != " "* ]]; then
+            echo "║ ▸ $line"
+        else
+            echo "║  $line"
+        fi
+    done
+}
+
+# Group only when rendering. Image fallback and Trivy cleanup can append rows after updateSummary.
+print_update_lines() {
+    awk '
+        function add(section, line) {
+            if (last[section] != module) {
+                rows[section] = rows[section] "║ ▸ " module "\n"
+                last[section] = module
+            }
+            rows[section] = rows[section] "║  " line "\n"
+        }
+        function print_section(title) {
+            if (rows[title] == "") return
+            if (printed++) print "║"
+            print "║ " title
+            printf "%s", rows[title]
+        }
+        /^$/ { next }
+        /^[^ ]/ {
+            module = $0
+            if (/: No dependencies were updated[.]$/)
+                rows["UNCHANGED"] = rows["UNCHANGED"] "║ ▸ " module "\n"
+            next
+        }
+        # The convention plugin prefixes catalog keys with "Dependency"; the bootstrap build does not.
+        /^  (currentVersion:|(Dependency )?sollecitom[.:-])/ { add("INTERNAL PROJECTS", $0); next }
+        { add("OTHER UPDATES", $0) }
+        END {
+            print_section("INTERNAL PROJECTS")
+            print_section("OTHER UPDATES")
+            print_section("UNCHANGED")
+        }
+    '
+}
+
 print_summary_box() {
     local title="$1"
     local empty_message="$2"
@@ -594,13 +638,7 @@ print_summary_box() {
     echo "╠══════════════════════════════════════════════════════════════════════════════"
     if [ -s "$summary_file" ]; then
         echo "║"
-        while IFS= read -r line; do
-            if [[ "$line" != " "* ]]; then
-                echo "║ ▸ $line"
-            else
-                echo "║  $line"
-            fi
-        done < "$summary_file"
+        "${3:-print_summary_lines}" < "$summary_file"
         echo "║"
     else
         echo "║"
@@ -1005,7 +1043,7 @@ run_execute_pipeline() {
 
     if [ -n "$pipeline_update_summary_file" ]; then
         summary_file="$pipeline_update_summary_file"
-        print_summary_box "UPDATE SUMMARY" "No upgrade-related changes detected."
+        print_summary_box "UPDATE SUMMARY" "No upgrade-related changes detected." print_update_lines
     fi
     if [ -n "$pipeline_internal_update_summary_file" ]; then
         summary_file="$pipeline_internal_update_summary_file"
