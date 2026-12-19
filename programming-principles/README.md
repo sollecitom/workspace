@@ -1,0 +1,77 @@
+# Programming principles
+
+> **Read this page fully, then read every document your task touches before you start.** This tree is how I build
+> software and how I work with an agent, distilled from building a large system together. A session pointed here
+> should work the way we work now: same process, same structure, same code and tests, without my repeating any of it.
+
+## Which document to read
+
+| When the task involves | Read |
+|---|---|
+| Anything at all (how we talk, decide, batch, push and run agents) | [working-together.md](working-together.md) |
+| Where code goes: modules, slices, ports, dependencies, libraries | [architecture-and-modules.md](architecture-and-modules.md) |
+| Writing or reviewing code of any kind, build scripts included | [code-style.md](code-style.md) |
+| Deciding what to test, at which level, with which kind of test | [test-strategy.md](test-strategy.md) |
+| Writing or reviewing a test | [test-style.md](test-style.md) |
+| A public API, an SDK, extension points, CLIs, test kits for customers | [api-and-sdk-design.md](api-and-sdk-design.md) |
+| Settings, configuration files, start-up validation | [configuration.md](configuration.md) |
+| Wire messages, stored formats, published types, versions | [compatibility-and-wire-formats.md](compatibility-and-wire-formats.md) |
+| Speed, memory, benchmarks, budgets | [performance.md](performance.md) |
+| Build logic, structure and style checks, which command to run | [build-and-checks.md](build-and-checks.md) |
+| READMEs, proposals, status reports, docs for peers | [writing-docs-and-proposals.md](writing-docs-and-proposals.md) |
+| A user interface | [uis-over-an-sdk.md](uis-over-an-sdk.md) |
+| Copying style from my own projects | [reference-projects.md](reference-projects.md) |
+
+Every principle lives in exactly one document; the others link to it. Code and doc examples are in Kotlin, the
+language I use most, but each rule is stated for what it means in any language.
+
+## Always, whatever the task
+
+These come up in every session. Each lives in [working-together.md](working-together.md).
+
+1. **Every correction is a principle:** generalise it, write it where it governs, sweep every other instance now,
+   and apply it to all new work.
+2. **Reply first, then work;** long work runs in background agents, so my questions never pause it.
+3. **Requests word for word:** before calling anything done, re-read what I asked, exactly as written.
+4. **Verify once, at the end** of a batch of low-risk changes, and share only what passed.
+5. **Literal shell commands:** no `$(…)`, `${…}`, loops or assignments.
+6. **Chat format:** numbered lists restarting at 1 each reply, an asterisk on each number that needs my answer, full
+   absolute paths, curly quotes in prose.
+
+## The principles behind all the others
+
+These apply to everything: code, configuration, CLI output, help, docs and comments.
+
+1. **Changing software is the job: finding where to change, knowing the change works, knowing nothing else broke.**
+   The work is never finished, so every structure, name, test and doc is judged by how much it lowers the cost of the
+   next change. Readability, modularity and the quality of the tests matter most, because they serve all three.
+
+2. **Name things for what they represent, not their current value or value set.** Names outlive values. Say “the
+   payment provider”, not a vendor; “the retry interval”, not its default; never enumerate today's members of a set
+   or hard-code a count of things that grow. Exempt: identifiers, text about one specific tool's behaviour, and dated
+   measurements, which record what was true then.
+
+3. **Sets, not singletons.** Unless the domain makes something one forever (a default), model it as a set of one
+   today and many tomorrow: lists in configuration, plural names, code that iterates. Turning one into many later
+   touches every caller; starting with a set touches none.
+
+4. **Build for the user's job, not the data.** Start from the job users hire the product for and their circumstances,
+   and shape UIs, workflows, CLIs, configuration and processes around it, instead of exposing the underlying data or
+   knobs to manipulate. It takes more effort and makes far more effective products. A “deploy” command that does the
+   steps beats five commands mirroring five tables.
+
+5. **Design to minimise the cost of future change.** Pass a decision everything it could use in principle, typically
+   all the business information at hand, even when today's logic reads a fraction of it, so changing the logic changes
+   one place, not every call site and the chain of calls to it. A function choosing an operation's idempotency key
+   takes the whole operation, not the partition id it happens to use today. Version each value and message on its own
+   ([compatibility-and-wire-formats.md](compatibility-and-wire-formats.md)).
+
+6. **Standing concerns on every change:** user experience, reliability, performance, maintainability, security,
+   compliance. Name the trade-off whenever one costs another, so the choice is visible and reversible.
+
+7. **Behaviour follows a real need.** A new structure carries only the behaviour its real users need, found by moving
+   them onto it, not by anticipating. What no user reaches goes, and wanted extras are planned as their own work.
+   Checks on the structure itself (layers, boundaries, naming) are not behaviour and stay. Speculative behaviour is
+   code to read, test and keep compatible, bought with no evidence anyone needs it.
+
+These shape how anything new is built, not only refactoring: new code goes into this structure as it is written.
