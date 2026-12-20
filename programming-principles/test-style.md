@@ -48,6 +48,12 @@ What to test and where is in [test-strategy.md](test-strategy.md). The code styl
 
 ## The arrange
 
+**A test makes what doesn't change from test to test effortless, so it shows only what does.** Whatever every test
+repeats without it meaning anything (opening and closing a client, wiring stubs, filling in valid data, naming a
+type over and over) belongs in the test kit: factories with defaults, `withX { }` scope functions on their owner,
+builders whose receiver names the choices (`steer { throwing(cause) }`). Then the reader sees, and the writer types,
+only what makes this test different. The rules below are cases of it.
+
 5. **The arrange shows only what the scenario is about.** Test data comes from factories on companions
    (`Order.create(…)`), random and valid by default, so a test sets only what its story needs:
    `EntryWrite.create(expiry = Expiry.After(1.minutes))` in a test about expiry, nothing else. Everything a test sets

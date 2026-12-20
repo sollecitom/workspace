@@ -155,3 +155,9 @@ packages, types) is in [code-style.md](code-style.md).
     what's useful from it into the project's own small modules. For code that embeds in customers' processes, weigh
     what a library adds to their classpath (few transitive dependencies, or shaded), and record the choice in a
     decision record. Copied code keeps a comment naming where it came from, and its licence notices.
+
+23. **A library exists for a real use, and is then complete for its concept.** Whether a library (or any module,
+    behaviour or contract member) exists at all follows a real need ([README.md](README.md), “Behaviour follows a real
+    need”). Once a small general-purpose library exists, its API covers its concept's natural operations, not only
+    the one today's caller needs: a money type that adds also subtracts. Half a concept invites callers to work around
+    the missing half in their own code, and adding it later, once workarounds exist, costs more than writing it now.

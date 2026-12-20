@@ -39,9 +39,10 @@
 
 6. **What customers compile against keeps a record of its API, checked by every build,** so a change shows in review.
    Each published module has a binary API record and a source API record (what compiled code relies on beyond the
-   binary API), all under one folder at the repository root mirroring the source tree. The build writes the current
-   records to the same layout under its output, never committed, so one `diff -r` shows every change, and an explicit
-   update task accepts one. No module holds its own records.
+   binary API, such as parameter names and each type parameter's declared variance), all under one folder at the
+   repository root mirroring the source tree. The build writes the current records to the same layout under its
+   output, never committed, so one `diff -r` shows every change, and an explicit update task accepts one. No module
+   holds its own records.
 
 7. **Data classes only for types nothing outside compiles against.** Published types are plain classes, or sealed
    hierarchies, with equality written by hand, so adding a property never breaks a compiled caller. A data object has

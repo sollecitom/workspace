@@ -39,7 +39,9 @@ the same level. How a single test reads (titles, arrange-act-assert, factories, 
 7. **A test can't pass for the wrong reason.** A wait that times out fails; it never falls through. Every outcome is
    asserted, and no future or error is discarded. A stage starts only once it has observed the condition it depends
    on. Tests check identities and multiplicities, never aggregate counts. A claim about processes is tested with real
-   processes. Watch every new test fail once, with its premise broken, before trusting it.
+   processes. Watch every new test fail once, with its premise broken, before trusting it, and against the most
+   plausible wrong implementation, not only a missing one: an immediate or made-up answer, a reordering, an empty
+   trace, a stub. A test that only fails against `TODO()` proves the code exists, not that it behaves.
 
 8. **Trimming never leaves a test that can't fail.** A screen still shows what an action did; whatever a removed check
    covered is proven somewhere named.
@@ -226,9 +228,16 @@ the same level. How a single test reads (titles, arrange-act-assert, factories, 
     | Fuzzing | Decoders, on inputs nobody thought of, never failing except by refusing; saved inputs replayed every run |
     | Macro benchmarks against a baseline | Speed relative to a baseline product or engine, per workload, as ratios |
 
+30. **Performance tests live in a `performance` module beside what they measure,** so the implementation's build carries
+    none of their tools (a benchmark harness, a memory-layout library, a slow test task). Benchmarks that measure and
+    budgets that gate sit in the component's `test/performance` module, next to its specification and test kit, and
+    reach the implementation only through its public factories, as the product does: `OrdersUseCases.create(…)`, never
+    an internal class. Where a component has several implementations (storage engines), one performance module
+    measures them all, side by side.
+
 ## Changing a behaviour
 
-30. **A behaviour change starts at its specification and follows one name outward.** Each step is found from the use
+31. **A behaviour change starts at its specification and follows one name outward.** Each step is found from the use
     case's name, in this order:
     1. the use case's specification (`OrdersWritingSpecification`): say what changes, and watch it fail;
     2. the use case's contract (`OrdersWriting`), starting with its doc;
@@ -240,3 +249,13 @@ the same level. How a single test reads (titles, arrange-act-assert, factories, 
 
     The build then says what else broke: it reruns every test depending on what changed, and the checks hold the
     boundaries.
+
+## Moving to a new structure
+
+32. **A migration rewrites the suite; it doesn't copy it.** The old tests stay, untouched and running, until the whole
+    migration is complete: they are the safety net and the record of what the product does. Each new test is written
+    against both the code and the old tests that cover it. Every behaviour an old test pins gets a new test, at the
+    level where it belongs ([Levels and kinds](#levels-and-kinds)), once: duplicates go, slow tests become fast ones,
+    and code that resists a good test changes until it doesn't. A behaviour leaves the old suite only when a new test
+    pins it, and the old suite is deleted only when nothing in it is left unpinned. Other work pauses during the
+    migration, so the target doesn't move under it.
