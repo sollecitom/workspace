@@ -122,41 +122,46 @@ packages, types) is in [code-style.md](code-style.md).
     which depends on the core and only on what the core publishes. A general library holds what could be open-sourced;
     anything naming a company or a hosted product lives in a layer of its own.
 
-17. **No module depends on another module's tests.** Test code other modules use lives in the main sources of its own
+17. **Check what a dependency brings before adding it.** A module dependency is its whole transitive weight,
+   not the one type wanted. Domain modules stay light: interfaces and values, no framework. Adapters carry
+   the heavy libraries. Before adding a dependency, look at what it depends on; a configuration interface
+   that drags in a web framework is a different decision from one that depends on nothing.
+
+18. **No module depends on another module's tests.** Test code other modules use lives in the main sources of its own
     `test/specification` or `test/utils` module, never in a test jar, another module's test sources or the build tool's
     test fixtures. Another module's tests aren't a contract; depending on them couples to internals that move.
 
 ## Runtime shape
 
-18. **Every side effect comes in through an interface.** Production code takes its clock, randomness, ids, threads and
+19. **Every side effect comes in through an interface.** Production code takes its clock, randomness, ids, threads and
     schedulers, I/O, network and every other side effect through interfaces passed in, never reached statically: no
     `Instant.now()`, `UUID.randomUUID()`, `Random()`, `Thread.sleep` or global singletons inside logic. Tests then inject
     deterministic real alternatives (a clock they move, a seeded random, an in-memory network) instead of mocking or
     waiting. Architecture checks ban the static calls outside the wiring. Dependency injection is also how a module is
     decomposed into smaller ones and how a sub-flow takes different implementations.
 
-19. **No process-wide state.** What belongs to an instance is passed in. The clock, logging, the threads work runs on,
+20. **No process-wide state.** What belongs to an instance is passed in. The clock, logging, the threads work runs on,
     the caller's identity and cancellation travel as context; business data never does. No component starts a thread
     of its own: it asks the platform for a named thread, so a simulation can run a whole cluster's threads on one, in
     an order drawn from a seed. The build reads compiled classes and refuses a thread-local, a mutable static field, or
     a static holding an atomic, a concurrent collection or a mutable flow.
 
-20. **Hot paths stay direct.** Between components on a hot path, calls are direct through their contracts; events and
+21. **Hot paths stay direct.** Between components on a hot path, calls are direct through their contracts; events and
     messages are for what's naturally asynchronous, never a layering device. Per-operation costs are in
     [performance.md](performance.md).
 
-21. **Identity is explicit and unique.** Every long-lived thing has a unique id (random, ULID or similar), apart from
+22. **Identity is explicit and unique.** Every long-lived thing has a unique id (random, ULID or similar), apart from
     any role or position it holds, and the id shows in logs and diagnostics. A role changes hands; an id never does.
 
 ## Libraries
 
-22. **Own small libraries for what no good library covers; use mature third-party libraries freely.** Don't write an
+23. **Own small libraries for what no good library covers; use mature third-party libraries freely.** Don't write an
     in-house replacement for a mature library (a TOML parser, say). Don't depend on a personal library either: copy
     what's useful from it into the project's own small modules. For code that embeds in customers' processes, weigh
     what a library adds to their classpath (few transitive dependencies, or shaded), and record the choice in a
     decision record. Copied code keeps a comment naming where it came from, and its licence notices.
 
-23. **A library exists for a real use, and is then complete for its concept.** Whether a library (or any module,
+24. **A library exists for a real use, and is then complete for its concept.** Whether a library (or any module,
     behaviour or contract member) exists at all follows a real need ([README.md](README.md), “Behaviour follows a real
     need”). Once a small general-purpose library exists, its API covers its concept's natural operations, not only
     the one today's caller needs: a money type that adds also subtracts. Half a concept invites callers to work around

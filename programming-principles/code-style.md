@@ -91,13 +91,24 @@ code: production, tests, build logic, scripts. The build refuses what a machine 
    `firstOrNull`). A factory is named for what it returns and its argument for what it is, so the call reads as one
    phrase: `useCases(configuration = withTenants(shop))`, not `serving(servingTenants(shop))`.
 
-10. **Comments explain, in plain English.** A comment or doc comment says what something is and why, in whole sentences
+10. **Same behaviour, same shape, where they sit side by side.** Consistency is not uniformity for its own
+   sake. It is that reading is a signal: a different shape implies different behaviour, so two neighbouring
+   things that act the same but read differently mislead. `EndpointHttpDrivingAdapter.create(…)` beside a
+   directly constructed `HealthHttpDrivingAdapter(…)` suggests a difference that isn't there. Make the shape
+   match the behaviour, or the behaviour match the shape.
+
+11. **Template only what is truly identical; composition stays explicit.** A shared mechanism earns its place
+   where the pattern repeats exactly: starting a set of modules, shutting one component down. The sequence
+   that composes them stays written out in one place, readable top to bottom, not dissolved into getters a
+   template calls. Over-templating hides the one place a reader goes to see what happens.
+
+12. **Comments explain, in plain English.** A comment or doc comment says what something is and why, in whole sentences
     a colleague would say aloud and a newcomer understands on first reading: never clever, compressed or mannered
     phrasing a reader has to decode. “The orders use cases for a service started with this configuration, before
     anything is written”, not “The orders use cases of a service started with [configuration], holding no order”;
     “Stops [node] and starts it again”, not “[node] stopped and started again”. Doc links resolve.
 
-11. **Be conservative with comments, and keep them high-level.** A comment says only what there is to know that the
+13. **Be conservative with comments, and keep them high-level.** A comment says only what there is to know that the
     code doesn't show, if anything; most code needs none. It's about purpose and what something is for, never granular
     detail. The test of a good comment: it almost never has to change when the code is refactored or its behaviour
     changes. Parameters, steps, counts, today's members and the order of calls are in the code, exactly and always
@@ -107,7 +118,7 @@ code: production, tests, build logic, scripts. The build refuses what a machine 
     nested class per method; the last test catches a method with no class), not nine lines narrating each test. No
     machine can tell whether a comment is needed, so review holds this.
 
-12. **A doc comment is for the people who use a declaration.** A `/** … */` comment shows wherever the declaration is
+14. **A doc comment is for the people who use a declaration.** A `/** … */` comment shows wherever the declaration is
     used, and in generated docs, so it says what callers need: what the declaration does, promises and refuses. A
     private declaration has no callers outside its file or class, so its comment is for whoever changes the code there:
     a plain comment, written only where the reason isn't obvious from the code, and deleted where it only repeats it.
@@ -115,20 +126,20 @@ code: production, tests, build logic, scripts. The build refuses what a machine 
     structured, with a list where it has parts. The build refuses a doc comment on a private declaration, and a run of
     more than two `//` lines.
 
-13. **No magic strings.** An identifier is a named constant, with a comment saying what it is.
+15. **No magic strings.** An identifier is a named constant, with a comment saying what it is.
 
-14. **Declarations shaped like what they declare.** Use typesafe builders whose layout mirrors the shape: one item per
+16. **Declarations shaped like what they declare.** Use typesafe builders whose layout mirrors the shape: one item per
     line, nesting shown by indentation (a module tree in the build settings, minimum versions grouped by library). Never
     `platform { api(); test { … } }` on one line.
 
 ## Names
 
-15. **Names say what a thing is, in the domain's words, so they read without context.** A constant names its quantity
+17. **Names say what a thing is, in the domain's words, so they read without context.** A constant names its quantity
     (`MAX_LENGTH`, not `LONGEST`). A function says what it does (`awaitApplied`, not `applied`). A boolean reads as a
     question (`isClosed`). A type is named for what it represents, never for how it's built today. A name that needs its
     comment to be understood is renamed.
 
-16. **Names stand alone.** A type's or file's name says its subject and its role, so it reads without its package or
+18. **Names stand alone.** A type's or file's name says its subject and its role, so it reads without its package or
     folder, and a search result, an open tab or a stack trace says what it is: `OrdersWritingSpecification`, not
     `WritingSpecification`; `MembershipView`, not `View`; `OrderTestFactories`, not `Orders`. No two modules declare a
     type with the same simple name. A file of top-level functions is named for their subject plus a role word
@@ -137,117 +148,117 @@ code: production, tests, build logic, scripts. The build refuses what a machine 
     makes (`SocketTransport.kt` for `Transport.socket`). Never a bucket named for how its contents are used or written:
     `Utils`, `Helpers`, `Common`, `Misc`, `Stories`, `Extensions`.
 
-17. **One concept, one word, and one word, one concept.** The same thing has the same name in every module, package and
+19. **One concept, one word, and one word, one concept.** The same thing has the same name in every module, package and
     doc. No two things have near-identical names (`plugin` against `plugins`), and no word means two things. A “port” is
     only ever a port in the ports-and-adapters sense, so what a client calls to reach a server is a gateway, not a port;
     “in-process” only ever means in this process. No two components share a folder name across areas, so a search for
     a name lands on one thing.
 
-18. **Generic parameters are whole uppercase words:** `VALUE`, `RESULT`, `ELEMENT`, never `T` and `R`.
+20. **Generic parameters are whole uppercase words:** `VALUE`, `RESULT`, `ELEMENT`, never `T` and `R`.
 
 ## Functions and parameters
 
-19. **Parameters ordered from the most often changed to the least,** by educated guess, never measured:
+21. **Parameters ordered from the most often changed to the least,** by educated guess, never measured:
     `fun enrolStudentIntoCourse(student: Student, course: Course)`. The trailing lambda goes last, and defaults on a
     factory run from the most to the least often changed (the generated id last).
 
-20. **Ask for the narrowest capability.** A function, context parameter, receiver or constructor takes the smallest role
+22. **Ask for the narrowest capability.** A function, context parameter, receiver or constructor takes the smallest role
     it uses: randomness, not the whole test platform. Needing two, it asks for both (`context(clock: Clock, log: Log)`),
     never for a combined interface. Its name and docs show it's narrow, so a reader doesn't take it for the whole. Only
     an assembly, or a test's body, holds the whole platform, and it hands each capability on as itself, so the code
     receiving it never changes. Business data is the other way round: a decision takes all of it (the principle on
     future change in [README.md](README.md)).
 
-21. **Context parameters carry ambient capabilities only:** the clock, logging and metrics, the caller's identity,
+23. **Context parameters carry ambient capabilities only:** the clock, logging and metrics, the caller's identity,
     cancellation, the threads to run on, and randomness in tests. Never business data, and never on a contract another
     language calls. Best is putting a capability in scope once, near the top of the call stack, and never referencing it
     again: a build plugin's `apply` opens `with(project)` once around its `Project.` steps.
 
-22. **Utilities name the goal, and each common use has its direct form.** A call says what it wants, never how the value
+24. **Utilities name the goal, and each common use has its direct form.** A call says what it wants, never how the value
     is produced; the how lives once, inside the utility. “A valid idempotency key, any one” is
     `IdempotencyKey.random()`, never `IdempotencyKey.of(newId().text)`. One random value is `Name.random()`, never
     `Name.randoms().first()`; many are `Name.randoms()`. A goal gets its utility the second time it's needed. The build
     refuses the roundabout spellings it knows.
 
-23. **A helper never hides a choice.** Each choice a helper, a test kit or a specification makes (a range, a duration, a
+25. **A helper never hides a choice.** Each choice a helper, a test kit or a specification makes (a range, a duration, a
     count, an expiry, a size, a seed) is a named parameter defaulting to the value chosen, so readers see it in the
     signature and callers change it without a new helper: `aKey(lengths: IntRange = 1..32)`,
     `write(…, expiry = Expiry.Never, within = LONG_ENOUGH)`.
 
-24. **Defaults only where callers rarely mean another value,** above all in test utilities (`within = LONG_ENOUGH`).
+26. **Defaults only where callers rarely mean another value,** above all in test utilities (`within = LONG_ENOUGH`).
     Defaults in a customer API are decided case by case. A default value is a sealed case, never `null`.
 
-25. **Nothing declared goes unused:** no parameter, receiver, import or type the body doesn't use. A generator's
+27. **Nothing declared goes unused:** no parameter, receiver, import or type the body doesn't use. A generator's
     `Random` receiver is what it draws from (`fun Random.nextRequest() = GetRequest(tenant = nextText(lengths), …)`);
     a generator never takes a receiver and draws from somewhere else. The compiler doesn't report an unused receiver,
     so the committed inspection profile does.
 
-26. **Visibility as narrow as the use,** member by member, whatever the container's visibility. The members of a private
+28. **Visibility as narrow as the use,** member by member, whatever the container's visibility. The members of a private
     companion are private too.
 
 ## Types
 
-27. **A type offers only what all its values can do; a role only some values play is its own type.** Every name is
+29. **A type offers only what all its values can do; a role only some values play is its own type.** Every name is
     validated text, compared exactly. Only a name that holds other names can nest them, so nesting belongs to a
     `Namespace` type wrapping the name: `namespace.nested("ceiling")` gives a `Name`, and a `Name` has no `nested`.
 
-28. **A type whose creation can fail is created through a factory** on its companion (`Name.of(text)`,
+30. **A type whose creation can fail is created through a factory** on its companion (`Name.of(text)`,
     `Timeout.of(30.seconds)`), with a private constructor. The call then reads as one that may refuse, and the
     factory's doc says what it refuses. Values validate on creation; broken invariants throw (`require`), impossible
     states fail loudly (`error(…)`).
 
-29. **Typed hierarchies with exact-argument factories, never keyed bags.** A value with cases is a typed hierarchy: each
+31. **Typed hierarchies with exact-argument factories, never keyed bags.** A value with cases is a typed hierarchy: each
     case is created with exactly the typed facts it needs, read by its properties, and told apart by its type. It is
     never a bag of values put in and read back by key (`failure[FailureParameter.tenant]`), which compiles whatever is
     missing, extra or of the wrong type.
 
-30. **A type family is navigable from its root.** A closed set the code alone decides is sealed, with each case nested
+32. **A type family is navigable from its root.** A closed set the code alone decides is sealed, with each case nested
     under what it's a case of, so completion finds it (`ConfigurationProblem.UnknownSetting`). A family that grows, and
     that extensions add to, is open at its groups. Each member is then a top-level class in its own part's package,
     never in a central file every member passes through, with a factory on its group's companion:
     `Failure.Missing.unknownTenant(tenant)` makes an `UnknownTenant`. The factory never returns an anonymous
     `object : …`, so callers can still catch the member by type and read its typed facts.
 
-31. **A list where order means something, a set where it doesn't,** with the order's meaning stated in the doc: backups
+33. **A list where order means something, a set where it doesn't,** with the order's meaning stated in the doc: backups
     in the order they're promoted; a batch's changes, each applied to what the ones before left; configuration sources
     in order of precedence. A map keys things that are looked up, never a sequence.
 
-32. **“None” is a sealed case, never a null:** `expiry: Expiry = Expiry.Never`, a selector's `All` case, a sort's
+34. **“None” is a sealed case, never a null:** `expiry: Expiry = Expiry.Never`, a selector's `All` case, a sort's
     `Unsorted` case. A null says nothing about why it's there.
 
-33. **Types say how they vary.** A type parameter only produced is declared `out` (`Decoder<out MESSAGE>`), one only
+35. **Types say how they vary.** A type parameter only produced is declared `out` (`Decoder<out MESSAGE>`), one only
     consumed `in` (`Encoder<in MESSAGE>`), so the compiler accepts every safe use; one both produced and consumed stays
     invariant (`Codec<VALUE>`). Java sees a varying type as a wildcard, so where Java code overrides a function taking
     one, the parameter is marked `@JvmSuppressWildcards`. The build reads the compiled classes and refuses a public or
     internal class's type parameter that could vary but is invariant; the inspection profile shows the same in the IDE.
 
-34. **The language's standard types, and another platform's only at the edge of an API that needs them.** Kotlin code
+36. **The language's standard types, and another platform's only at the edge of an API that needs them.** Kotlin code
     uses Kotlin's `Instant`, `Duration` and `Clock`, not Java's `java.time`, and never defines its own type for a
     concept the standard library has (a project's own `Clock` interface). One concept then has one type, and a value
     never needs converting between two types for it. Java's types appear only where Java callers see them (a shared
     API's Java form, a Java facade) or a Java library's call needs them, converted at that edge:
     `timeout.toJavaDuration()`. What each language's callers see is in
-    [api-and-sdk-design.md](api-and-sdk-design.md), rule 8. The build refuses Java's time types in Kotlin code outside
+    [api-and-sdk-design.md](api-and-sdk-design.md), rule 9. The build refuses Java's time types in Kotlin code outside
     Java facades and a short list of such edges, each with its reason.
 
-35. **A type combining roles delegates to them:**
+37. **A type combining roles delegates to them:**
     `class OrdersUnderTest(writing: OrdersWriting, reading: OrdersReading) : OrdersWriting by writing, OrdersReading by reading`.
     Callers call it as what it is and never reach through a property (`orders.writing.write`). A type holding parts it
     isn't (a module's endpoints) keeps them as properties.
 
-36. **A thing carries what it knows.** A codec knows the type it encodes, so registering it is `register(codec)`, not
+38. **A thing carries what it knows.** A codec knows the type it encodes, so registering it is `register(codec)`, not
     `register(Order::class, codec)`.
 
-37. **Every public type has a companion object,** even an empty one, so factories, codecs and test factories hang off it
+39. **Every public type has a companion object,** even an empty one, so factories, codecs and test factories hang off it
     as extensions and show up when you type the type's name. Implementations are private or internal behind factories
     on their contract's companion (`fun Transport.Companion.socket(…)`, called as `Transport.socket(…)`). Members hold a
     type's own behaviour; extensions hold factories, conversions and capability helpers.
 
-38. **A type's hand-written equality is one block, and whole.** A type that writes `equals` also writes `hashCode` and
+40. **A type's hand-written equality is one block, and whole.** A type that writes `equals` also writes `hashCode` and
     `toString` beside it, all three over the same facts, its one-line overrides together with no blank line between
     them, so they read as one concern.
 
-39. **What people read in failures and logs prints as what it says.** A failure, a start-up problem, a refusal or a
+41. **What people read in failures and logs prints as what it says.** A failure, a start-up problem, a refusal or a
     report prints as a sentence naming its facts, lower-case with no full stop, so it reads well alone, in a list or in
     an exception's message (`no tenant shop`). Where a failed call's code doesn't already say what the call changed,
     the sentence says it (`…; it may have applied`). An id prints as its text; a value named in such a sentence prints
@@ -255,30 +266,30 @@ code: production, tests, build logic, scripts. The build refuses what a machine 
     name and a hash, or as `Type(field=value)`. Showing a report to people as a feature (the effective configuration, a
     table of members) is a named function, `printRuntimeConfiguration(output = System.out)`, never `toString()`.
 
-40. **One source for each fact.** A fact the code promises (a reserved name, a limit, a prefix, a separator) is declared
+42. **One source for each fact.** A fact the code promises (a reserved name, a limit, a prefix, a separator) is declared
     once, in the lowest module all its users may depend on, and everything refers to it, including tests that state a
     rule. A nested name is made by its function (`namespace.nested("ceiling")`), never by joining a dot by hand. A copy
     stays only where no dependency can reach the declaration (build logic built before the code), and it names the
     original.
 
-41. **Expected outcomes are sealed results; exceptions are for bugs.** Inside a system, an expected failure is a case of
+43. **Expected outcomes are sealed results; exceptions are for bugs.** Inside a system, an expected failure is a case of
     a sealed result, each component's own. At a boundary, `runCatching` catches, and cancellation is always rethrown.
     What customers see is in [api-and-sdk-design.md](api-and-sdk-design.md).
 
-42. **Experimental and incubating language features may be used.** Their warnings are turned off once, centrally (the
+44. **Experimental and incubating language features may be used.** Their warnings are turned off once, centrally (the
     compiler opt-ins in the build conventions and the inspection profile), never at a call site.
 
 ## Files and packages
 
-43. **A module's public surface reads like a table of contents:** one top-level type per file, named after it, with its
+45. **A module's public surface reads like a table of contents:** one top-level type per file, named after it, with its
     factories and extensions in the same file.
 
-44. **Small files, split by concept.** The build refuses a main source file over a line limit (we use 500). A closed
+46. **Small files, split by concept.** The build refuses a main source file over a line limit (we use 500). A closed
     hierarchy whose cases nest stays in one file, because the language declares nested classes only in the outer body,
     so its cases take as few lines as the rules allow. An open family's members each take a file of their own, in
     their part.
 
-45. **Packages are parts, at every level, under a prefix each module owns.** A package groups what changes together, as
+47. **Packages are parts, at every level, under a prefix each module owns.** A package groups what changes together, as
     a module does. The core of a module sits at its root package, each coarse logical part is a package under it, and a
     package that grows flat splits into its parts at any depth; the build refuses a package over a file limit (we use
     25) and says to split it. No package, and no prefix, belongs to two modules, so a package name says which module
