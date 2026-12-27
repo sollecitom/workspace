@@ -75,7 +75,11 @@ only what makes this test different. The rules below are cases of it.
    delegation (`class OrdersTests : TestPlatform by TestPlatform.create()`), where `create(…)` takes every capability as
    a parameter with a default, so a class customises by naming one (`TestPlatform.create(clock = fixed)`). Defaults are
    sealed cases, never nullable. A test needing a stateful capability of its own (a clock it steps) opens
-   `withPlatform(clock = …) { … }`, which copies the class's platform with the named overrides.
+   `withPlatform(clock = …) { … }`, which copies the class's platform with the named overrides. A test never changes
+   process-wide configuration (the global logging function, system properties, the default locale or time zone), not
+   even with a restore in `finally`: tests run in parallel, so a swap leaks into its neighbours and a restore can undo
+   theirs. It observes through a fixture scoped to what it owns, as logs are captured by logger name with
+   `withCapturedLogs { … }`.
 
 ## The act and the assertions
 
