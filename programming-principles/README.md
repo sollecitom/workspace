@@ -63,7 +63,12 @@ These apply to everything: code, configuration, CLI output, help, docs and comme
 5. **Design to minimise the cost of future change.** Pass a decision everything it could use in principle, typically
    all the business information at hand, even when today's logic reads a fraction of it, so changing the logic changes
    one place, not every call site and the chain of calls to it. A function choosing an operation's idempotency key
-   takes the whole operation, not the partition id it happens to use today. Version each value and message on its own
+   takes the whole operation, not the partition id it happens to use today. The same holds for every public entry
+   point (a function, constructor, factory, API, command or configuration file): its signature belongs to its
+   contract, and what the implementation reads today is the implementation's own detail. Choose its inputs by what
+   its role could use, never by what the current implementation happens to read, so a change inside never changes the
+   signature or reaches its callers. A factory for a service component takes the configuration even if today's
+   component reads none. Version each value and message on its own
    ([compatibility-and-wire-formats.md](compatibility-and-wire-formats.md)).
 
 6. **Standing concerns on every change:** user experience, reliability, performance, maintainability, security,
