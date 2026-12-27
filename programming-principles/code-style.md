@@ -191,7 +191,13 @@ code: production, tests, build logic, scripts. The build refuses what a machine 
 27. **Nothing declared goes unused:** no parameter, receiver, import or type the body doesn't use. A generator's
     `Random` receiver is what it draws from (`fun Random.nextRequest() = GetRequest(tenant = nextText(lengths), …)`);
     a generator never takes a receiver and draws from somewhere else. The compiler doesn't report an unused receiver,
-    so the committed inspection profile does.
+    so the committed inspection profile does. Two declarations are in use through their job, and their KDoc says so:
+    1. A receiver that restricts where an extension is available. Module factories extend `ModuleHost` so they are
+       offered only where a service declares its modules, never as top-level functions everywhere.
+    2. The standard inputs of an entry point at a module boundary, such as the configuration every module factory
+       takes. Whether a module reads configuration is its own detail; passing it always keeps that detail inside the
+       module, so a module starting to read a setting changes neither its signature nor its assembly
+       ([README.md](README.md), the principle on future change).
 
 28. **Visibility as narrow as the use,** member by member, whatever the container's visibility. The members of a private
     companion are private too.
