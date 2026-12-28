@@ -4,6 +4,8 @@
 
 Personal multi-project Kotlin/JVM workspace. Each project is its own git repo in a subdirectory of this workspace repo (ignored by its `.gitignore`), managed together via a root `justfile`.
 
+The repos are personal code templates: nothing they support is deployed, and there is no data anywhere (no stored messages, databases or topics in use). Design every change for the target shape directly: no migration paths, cutovers, rollbacks, compatibility shims for old stored formats, or deprecation cycles. When a published API changes, update every user in the workspace in the same batch. The compatibility principles still shape what the templates demonstrate, but nothing old has to stay readable.
+
 Normal repos now consume internal libraries and conventions by explicit published version from `mavenLocal()`. Composite `includeBuild(...)` is not used.
 
 Container image handling currently has two paths:
