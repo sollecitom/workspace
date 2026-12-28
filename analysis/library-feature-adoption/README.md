@@ -83,13 +83,13 @@ Smaller items, each in its section:
 
 ## Change plan
 
-Status at 28 December 2026, 23:39 GMT: L (Flyway) has landed on local main (swissknife 1.0.99, element-service, workspace, lattice). A is rebased onto it as 1.0.100 and building. Running: G1/B and H (build logic), G2 (library code), the Pulsar v5 design revision (owner's answers: chunking kept, per-partition order, the PIP-70 broker entry index), and the JDBC switch design. Pushing waits until these changes land (owner, 28 December 2026).
+Status at 28 December 2026, 23:39 GMT: L (Flyway) and A have landed on local main (swissknife 1.0.99, then 1.0.100). Running: C (consumers adopt A), G1/B and H (build logic), G2 (library code), the Pulsar v5 design revision (owner's answers: chunking kept, per-partition order, the PIP-70 broker entry index), and the JDBC switch design. Pushing waits until these changes land (owner, 28 December 2026).
 
 | Change | Contents | Repo | Status |
 |---|---|---|---|
-| A | Items 2, 5, 6, 7, 8, 9, 10, 12, 13, the strict-JSON helper (item 1, validated with jackson-core's streaming parser), the body size limit (item 4, default `1MiB`) and the non-suspending failure policy | swissknife, one release | Done and confirmed by two reviewers; rebased onto L as 1.0.100 (head `e8b128d` on `library-adoption-a`), full build running, then publish and land |
+| A | Items 2, 5, 6, 7, 8, 9, 10, 12, 13, the strict-JSON helper (item 1, validated with jackson-core's streaming parser), the body size limit (item 4, default `1MiB`) and the non-suspending failure policy | swissknife, one release | Landed on local main 28 December 2026 as swissknife 1.0.100 (`3fab136`, published); full build green |
 | B | Items 3 and 11, opt-ins, `tooling.parallel`, git-version removal | gradle-plugins and every repo's `gradle.properties` | Running with G's build-logic half (G1) |
-| C | Strict-JSON call sites (pillar's `LogsAssertions`, element's base64-cursor filters), silent number narrowing (element `IndexJsonSerde`, pillar `MonthAndYearJsonSerde` and `IntegerToggleValueJsonSerde`), body size limits wired into pillar's `GunZip` and the services' configuration tests, one shared lens-failure handler (http4k's status text throws on a line break) | pillar, gateway, services | Waits on A |
+| C | Strict-JSON call sites (pillar's `LogsAssertions`, element's base64-cursor filters), silent number narrowing (element `IndexJsonSerde`, pillar `MonthAndYearJsonSerde` and `IntegerToggleValueJsonSerde`), body size limits wired into pillar's `GunZip` and the services' configuration tests, one shared lens-failure handler (http4k's status text throws on a line break) | pillar, gateway, services | Running (consumers move to 1.0.100 too) |
 | D | Response-validation spike (item 14) | swissknife | Folded into A |
 | E | Gradle 9 decision record | modulith-example plan | Not started |
 | F | Pulsar v5 adoption: native scalable topics, no migration (no data exists); design at ../pulsar-v5-migration-design.md | swissknife, pillar, services, examples | Design approved by two reviewers after five rounds; implementation waits on the owner (per-key order for keyless messages, the upstream issue) |
