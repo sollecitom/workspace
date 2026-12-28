@@ -87,7 +87,7 @@ Status: change A (swissknife) and the Pulsar v5 design are running. Pushing wait
 
 | Change | Contents | Repo | Status |
 |---|---|---|---|
-| A | Items 2, 5, 6, 7, 8, 9, 10, 12, 13, the strict-JSON helper (item 1, validated with jackson-core's streaming parser), the body size limit (item 4, default `1MiB`) and the non-suspending failure policy | swissknife, one release | Running; designs reviewed (change-a-designs.md), fixes folded in |
+| A | Items 2, 5, 6, 7, 8, 9, 10, 12, 13, the strict-JSON helper (item 1, validated with jackson-core's streaming parser), the body size limit (item 4, default `1MiB`) and the non-suspending failure policy | swissknife, one release | Done and confirmed by two reviewers, head `84b09b5` on `library-adoption-a`; lands after L, rebased (catalog conflict with L is trivial) |
 | B | Items 3 and 11, opt-ins, `tooling.parallel`, git-version removal | gradle-plugins and every repo's `gradle.properties` | Not started |
 | C | Strict-JSON call sites (pillar's `LogsAssertions`, element's base64-cursor filters), silent number narrowing (element `IndexJsonSerde`, pillar `MonthAndYearJsonSerde` and `IntegerToggleValueJsonSerde`), body size limits wired into pillar's `GunZip` and the services' configuration tests, one shared lens-failure handler (http4k's status text throws on a line break) | pillar, gateway, services | Waits on A |
 | D | Response-validation spike (item 14) | swissknife | Folded into A |
