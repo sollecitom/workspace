@@ -9,6 +9,10 @@ against the jars we use:
    Liquibase.
 3. [http-security-observability-other.md](http-security-observability-other.md): http4k, Jetty, OpenAPI validation,
    jose4j, logging and metrics, JSON, ids, and every other catalog entry.
+4. [alternatives.md](alternatives.md): better alternatives to the libraries we use. Most choices stay best; the gains
+   are mostly removals (Guava, semver4j, git-version, unused Bouncy Castle jars), two version mismatches in the
+   images (reactor-netty, kotlin-reflect), and a supply-chain gap (updates adopt a release the moment it appears).
+   org.json and jose4j stay: kotlinx-serialization is less strict, and Nimbus lacks a released ML-DSA.
 
 **The answer: partly.** Language upgrades were adopted: context parameters, companion extensions, `kotlin.time`, the
 standard `Uuid`, Testcontainers 2's packages, JUnit 6's `suspend` tests. Pulsar 5 was not: the upgrade changed a
@@ -73,7 +77,10 @@ Smaller items, each in its section:
 1. OpenTelemetry: keep as it is for now (owner, 28 December 2026).
 2. Liquibase 5 under FSL-1.1-ALv2: approved for migrating our own databases only (owner, 28 December 2026), recorded in
    /Users/msollecito/coding/workspace/policy/license-policy.yml.
-3. Items 1, 4, 5, 8 and 14 approved explicitly (owner, 28 December 2026); the rest approved as unmarked.
+3. Suggested, for the owner: Flyway instead of Liquibase (Apache-2.0, takes the advisory lock itself, changelog already
+   plain SQL; existing databases need a one-off baseline), and a spike of JDBC with HikariCP on virtual threads
+   instead of R2DBC (about 15 jars fewer; coroutine cancellation doesn't stop a running query).
+4. Items 1, 4, 5, 8 and 14 approved explicitly (owner, 28 December 2026); the rest approved as unmarked.
 
 ## Change plan
 
@@ -86,7 +93,10 @@ Status: change A (swissknife) and the Pulsar v5 design are running. Pushing wait
 | C | Strict-JSON call sites, body size limits (item 4) | pillar, gateway, services | Waits on A |
 | D | Response-validation spike (item 14) | swissknife | Folded into A |
 | E | Gradle 9 decision record | modulith-example plan | Not started |
-| F | Pulsar v5 migration | swissknife, pillar, services, examples | Design running |
+| F | Pulsar v5 migration | swissknife, pillar, services, examples | Design done; two design reviews running |
+| G | From alternatives.md: align reactor-netty with `reactor-bom` 2026.0.1 and kotlin-reflect with the Kotlin version; drop Guava (JDK, and Caffeine for the gateway's token cache), semver4j (Gradle's version constraints), bcpkix and bcutil; keep the stub NATS adapter out of the modulith image | swissknife, gradle-plugins, pillar, services | Not started |
+| H | A minimum release age (seven days) before the update scripts adopt an image or library release | workspace scripts | Not started |
+| I | Backlog: a dead letter path, since a message that keeps failing retries in place for ever and blocks its topic (found by the v5 design) | pillar | Not started |
 
 ## Not verified
 
