@@ -60,31 +60,33 @@ Smaller items, each in its section:
 
 ## Decisions to record
 
-1. **Stay on Pulsar's v4 client API and regular topics.**
-   1. Blockers: the v5 `Schema` can't fetch a writer schema; brokers need `scalableTopicsEnabled=true` even for
-      existing topics; our stored message ids and our published `Topic` type have no room for the `topic://` domain.
-   2. No service needs elastic topics, and the 1.7× throughput figure comes from one Key_Shared benchmark, while we
-      use Failover.
-   3. Reopen when v5 can fetch writer schemas, or a service needs elastic topics.
+1. **Adopt the Pulsar v5 client and its semantics** (owner, 28 December 2026). The section's blocker, Avro
+   writer-schema decoding, holds only for a schema we write against the v5 `Schema` interface: the v5 client wraps it
+   in `V4SchemaWrapper`, which reports no versioning, so `decode` always gets a null version. Pulsar's own
+   `Schema.generic(SchemaInfo)` keeps versioning and resolves the writer schema into ours as the reader, and
+   `nativeObject()` gives the Avro `GenericRecord` our serdes take (traced in 5.0.2's sources; a probe against a real
+   broker is part of the design). Design: [../pulsar-v5-migration-design.md](../pulsar-v5-migration-design.md).
 2. **Stay on Gradle 9** until Jib and version-catalog-update stop calling `Task.getProject()` at execution time.
 
 ## Owner decisions
 
-1. OpenTelemetry: remove, or finish wiring (item 15).
-2. Liquibase 5 is under FSL-1.1-ALv2. The licence policy asks for an explicit business or legal decision before
-   shipping it, and element's migrator ships it.
+1. OpenTelemetry: keep as it is for now (owner, 28 December 2026).
+2. Liquibase 5 under FSL-1.1-ALv2: approved for migrating our own databases only (owner, 28 December 2026), recorded in
+   /Users/msollecito/coding/workspace/policy/license-policy.yml.
+3. Items 1, 4, 5, 8 and 14 approved explicitly (owner, 28 December 2026); the rest approved as unmarked.
 
 ## Change plan
 
-Status: researched; no change started. Pushing waits until these changes land (owner, 28 December 2026).
+Status: change A (swissknife) and the Pulsar v5 design are running. Pushing waits until these changes land (owner, 28 December 2026).
 
 | Change | Contents | Repo | Status |
 |---|---|---|---|
-| A | Items 2, 5, 6, 7, 8, 9, 10, 12, 13 and the strict-JSON helper (item 1) | swissknife, one release | Not started; items 1 and 6 get a design review first |
+| A | Items 2, 5, 6, 7, 8, 9, 10, 12, 13, 14, the strict-JSON helper (item 1) and the swissknife side of item 4 | swissknife, one release | Running; items 1, 4 and 6 get a design review first |
 | B | Items 3 and 11, opt-ins, `tooling.parallel`, git-version removal | gradle-plugins and every repo's `gradle.properties` | Not started |
-| C | Strict-JSON call sites, body size limits (item 4), OpenTelemetry (item 15, once decided) | pillar, gateway, services | Waits on A |
-| D | Response-validation spike (item 14) | swissknife | Not started |
-| E | The two decision records | modulith-example plan or each repo's records | Not started |
+| C | Strict-JSON call sites, body size limits (item 4) | pillar, gateway, services | Waits on A |
+| D | Response-validation spike (item 14) | swissknife | Folded into A |
+| E | Gradle 9 decision record | modulith-example plan | Not started |
+| F | Pulsar v5 migration | swissknife, pillar, services, examples | Design running |
 
 ## Not verified
 
