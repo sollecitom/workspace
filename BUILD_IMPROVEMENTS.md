@@ -2,16 +2,11 @@
 
 Ideas measured or designed but not implemented. Numbers are from 2026-10-07 (11-core laptop).
 
-## Gradle daemon
-
-Off in every repo (`org.gradle.daemon=false`) to avoid daemon accumulation across sequential workspace builds (see CONTEXT.md, Gradle Lock / Daemon Issues).
-
-- Gain: a no-change `build` drops from ~80s to ~25s; every Gradle invocation saves 2–3s (a `build-workspace` runs ~21).
-- Risk seen: a daemon started from a sandboxed process is reused by a later build and can't reach Docker, so Jib fails.
-
 ## Kotlin compile daemon
 
-Compilation is `in-process` today. A Kotlin daemon saves ~4s per full swissknife compile, but only pays off together with the Gradle daemon.
+Not used: Kotlin compiles in-process inside the warm Gradle daemon, so the compiler stays JIT-warm without a second
+JVM (`modulith-example/docs/gradle-configuration-speed-plan.md`, decision 3). The ~4s a Kotlin daemon saved per full
+swissknife compile was measured with the Gradle daemon off, and has not been measured against a warm one.
 
 ## One container per build, stopped with the build
 

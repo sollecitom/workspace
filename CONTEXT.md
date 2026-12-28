@@ -87,7 +87,7 @@ Timeout waiting to lock journal cache (.gradle/caches/journal-1)
 
 The runner waits five seconds and retries the affected recipe once. If the lock persists, check the owner PID in the Gradle error before taking action. Other working copies may be running builds.
 
-All workspace repos use `org.gradle.daemon=false` and `kotlin.compiler.execution.strategy=in-process` to avoid daemon accumulation.
+Every workspace repo runs the Gradle daemon, which exits after 30 idle minutes, with file-system watching off and Kotlin compiling in-process inside it (`modulith-example/docs/gradle-configuration-speed-plan.md` has the reasons).
 
 ### Sandbox / Network Restrictions
 
@@ -100,7 +100,7 @@ In sandboxed environments (e.g., Meta OnDemand), network access may be blocked. 
 
 ### Jib and Configuration Cache
 
-Jib is incompatible with configuration cache at runtime (`jibDockerBuild` serializes `Project`). In modulith-example and element-service-example, `just build` splits into two Gradle invocations — `build` with config cache, then `jibDockerBuild`/`containerBasedServiceTest` with `--no-configuration-cache`.
+Jib's tasks hold `Project`, so the Jib convention declares every Jib task incompatible with the configuration cache, and Gradle runs any build that includes one without it. In modulith-example and element-service-example, `just build` splits into two Gradle invocations: `build` with the configuration cache, then `verify-service-images.sh` (`jibDockerBuild`, `containerBasedServiceTest`, `securityScan`) without it.
 
 ## gradle-plugins
 
