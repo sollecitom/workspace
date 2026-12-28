@@ -96,7 +96,7 @@ license_notes:
   GPL-2.0-with-classpath-exception-2.0: "Use it only as an unmodified library dependency, preserve notices, and do not modify or republish the covered code outside the classpath-exception model."
   LicenseRef-CDDL-GPL-CE: "Be explicit about relying on the classpath-exception branch, preserve notices, and avoid modifying or republishing the covered code."
   LicenseRef-CDDL-GPL: "Treat this as a consciously approved dual-license dependency, preserve the license text and notices, do not modify or copy the covered source into our codebase, and be prepared to explain which licensing branch we are relying on."
-  FSL-1.1-ALv2: "Source-available, not OSI open source: any use is permitted except a Competing Use (offering the software, or something substantially similar, to others as a commercial product or service), and each release becomes Apache-2.0 two years after publication. Approved by the owner on 28 December 2026 for Liquibase, used only to migrate our own services' databases. Any other FSL dependency, or a product that offers schema migration to others, needs a new decision."
+  FSL-1.1-ALv2: "Source-available, not OSI open source: any use is permitted except a Competing Use (offering the software, or something substantially similar, to others as a commercial product or service), and each release becomes Apache-2.0 two years after publication. No FSL dependency remains: Liquibase, the one the owner approved on 28 December 2026, was replaced by Flyway Community (Apache-2.0). Any new FSL dependency needs a new decision."
 
 package_overrides:
   - package_prefix: pkg:maven/com.google.cloud.tools/jib-gradle-plugin@
