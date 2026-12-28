@@ -98,7 +98,7 @@ Status: change A (swissknife) and the Pulsar v5 design are running. Pushing wait
 | H | A minimum release age (seven days) before the update scripts adopt an image or library release | workspace scripts | Not started |
 | J | The failure policy's suspend form (rethrows cancellation only when the coroutine is no longer active), a helper to describe caught failures safely, the sweep of 47 broad catches, sealed results for the `…OrFailure`/`…OrNull` APIs, and a build check | swissknife and its users | Not started; two reviewers |
 | K | Backlog: bounded request concurrency and a read deadline (the body limit caps one request, not all of them); error bodies as codes with parameters (api-and-sdk-design rule 14) | swissknife, pillar | Not started |
-| I | Backlog: a dead letter path, since a message that keeps failing retries in place for ever and blocks its topic (found by the v5 design) | pillar | Not started |
+| I | No dead letter queue (owner, 28 December 2026): a message is skipped (acknowledged and logged) only when its bytes can't be decoded; a decoded record our serde can't map is a bug and retries or halts until fixed; every other failure retries in place. Today a decode failure halts the processor; it becomes a skip. Folded into change F | pillar, swissknife | Decided; part of F |
 
 ## Not verified
 
