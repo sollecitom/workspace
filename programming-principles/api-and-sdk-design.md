@@ -12,7 +12,11 @@ Configuration APIs are in [configuration.md](configuration.md); keeping publishe
 
 1. **A small, deliberate contract, apart from the implementations.** What customers and adapters compile against lives
    in contract modules of its own; everything else is internal. The contract is what you promise to keep, so keep it
-   as small as the users' needs ([README.md](README.md), “behaviour follows a real need”).
+   as small as the users' needs ([README.md](README.md), “behaviour follows a real need”). A published type that only
+   the product implements, and customers only call (a handle, say), is sealed where the language allows it, and
+   otherwise marked as needing an opt-in to implement (Kotlin's `@SubclassOptInRequired`), so it is never customer code
+   handed back. Every other type customers can implement or extend is customer code, recognised by that scope. A mark
+   goes only on the exemption, where forgetting it fails a check loudly, never on what the check must catch.
 
 2. **Browseable APIs.** Everything is reached from a type the IDE completes (`Service.`, a node, a tenant), with
    factories as extensions on companions. There are no magic top-level functions to know about.
@@ -39,8 +43,19 @@ Configuration APIs are in [configuration.md](configuration.md); keeping publishe
    suspending calls and flows (where their latency and allocation cost is small, benchmarked before the API is fixed);
    in Java, blocking calls plus asynchronous variants returning a future, never pinning a virtual thread. Each call is
    implemented once, on one completion type the core returns; each language's face is a thin view that decides
-   nothing. Kotlin gets reified generics (`tenant.structure<Counter>("visits")`) beside the class-taking form, whose
-   name comes first and class second (`tenant.structure("visits", Counter::class.java)`, most-changing first).
+   nothing. An asynchronous variant throws only for a caller's mistake (a refused argument); every refusal that
+   depends on the system's state (stopped, not served, over a limit) completes the future, so a caller handles every
+   outcome in one place. Absent values follow each language: Kotlin's non-null types keep null out at compile time,
+   with no runtime check; a language without them (Java) declares its public packages non-null by default
+   (JSpecify's `@NullMarked`), marks each deliberate exception `@Nullable`, so callers' tools see both, and rejects a
+   null at once at every public entry point, naming it. The package default is invisible in one method, so the API's
+   overview states it once, and each method opens with its visible rejection. Customer code (codecs, key equality,
+   chained stages) never runs on the product's own dispatcher: in Kotlin it runs in the caller's context, in Java on a
+   pool the product owns, sized from the machine, so one slow callback never delays other callers. The product owns
+   that pool's lifecycle, shutdown and thread accounting. An application-supplied executor is added only when a
+   customer needs one: adding an option later is compatible, removing one is not. Kotlin gets reified generics
+   (`tenant.structure<Counter>("visits")`) beside the class-taking form, whose name comes first and class second
+   (`tenant.structure("visits", Counter::class.java)`, most-changing first).
 
 9. **Each language's API speaks that language's standard types,** converted once, inside the API, at that edge. What
    Kotlin callers see uses Kotlin's types (`kotlin.time.Instant`, `Duration`); what Java callers see uses Java's
@@ -83,6 +98,11 @@ Configuration APIs are in [configuration.md](configuration.md); keeping publishe
 
 15. **Commands that create something take a client-chosen request id,** so a retry never does it twice. The id is a
     sealed case, defaulting to none: `idempotency: Idempotency = Idempotency.None`, a key passed directly as a case.
+    An answer that tells a caller the call was not processed, and is safe to retry, is sent only when the work provably
+    never started. Work that may have applied answers “effect unknown”, so a caller without a key never applies twice.
+    An answer for many parts is “not processed” only when every part is. Any part whose effect is unknown makes the
+    whole unknown; “partly applied” needs every part known, some applied and the rest known not applied. A reader
+    that doesn't recognise a reason keeps the effect it was sent.
 
 16. **Lists come a page at a time, by position rather than offset,** with filters in the query. Offsets skip or repeat
     items when the list changes between pages.

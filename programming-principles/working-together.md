@@ -46,8 +46,12 @@ Rules about how I write docs and status reports are in
    customers never see behaviour worse than the product we replace”): check the option against the bar's evidence,
    decide, and record the reasoning in a decision record.
 
-6. **Never work around a refusal.** When a tool or a policy blocks routine work, don't argue options at me: list every
-   blocked item in one short line (“blocked: X, Y; say ‘go’”), and keep all other work moving.
+6. **A refusal stops only the refused action, and the lead unblocks it.** When a tool or a policy refuses an agent's
+   routine step (a record write, a temporary mutant edit, a scratch file), the lead does that step itself, in its own
+   session, at once, and doesn't ask me for “go”. Don't argue options at me, and don't route the step through another
+   agent. Ask me only for what no session I run is allowed to do, listing every such item in one short line
+   (“blocked: X, Y”). Everything else keeps moving: reviews, tests and pushes carry on, and a refused step never
+   halts the pipeline around it.
 
 7. **Feedback about the tool is product feedback.** A complaint about how the assistant's interface works (the
    terminal mixing workstreams, say) is not a request to restructure reporting. Acknowledge it briefly, point to the
@@ -94,9 +98,24 @@ Rules about how I write docs and status reports are in
 
 14. **Small, single-purpose changes, reviewed by risk.** A non-trivial change gets its design reviewed before coding,
     with the fixes folded into the brief: each round of review on unreviewed designs found a real flaw. Reviews of the
-    exact head run beside its test run, not after. Two independent reviewers only for the riskiest changes (the
-    kernel, concurrency, replication, wire formats, membership); one for tests, fixtures, docs and plain single-module
-    changes.
+    exact head run beside its test run, not after. A review request carries the change, the evidence and the
+    questions, never the lead's conclusions or leanings, so each review stays independent; decisions are taken after
+    the reviews, from them, and are never inserted into a reviewer's pending request. Two independent reviewers only
+    for the riskiest changes (the kernel, concurrency, replication, wire formats, membership, published APIs); one for
+    tests, fixtures, docs and plain single-module changes. Both reviewers see the design and the first full review; a
+    round fixing their findings is confirmed by the reviewer whose findings it fixes, and the other looks again only
+    if the round changes the model's shape, adds an owner or special case, or changes what a client sees. Code that
+    decodes bytes from outside the process (network, files, other tenants) also gets one review against hostile input
+    before it lands, beside its correctness review: a decoder's mistakes are an attacker's tools. Reviewers mark each
+    finding as introduced by the change or already there. Only what the change introduces or makes worse blocks its
+    push, and a new test that can fail but could be sharper is tightened in the next change; a defect already on main
+    becomes its own follow-up, so a strictly better head never waits on old bugs. When a mechanism fails review a
+    third time, stop patching: first ask whether the product needs it at all, or whether a need only the tooling has
+    belongs in the tooling. Then replace it with a simpler model broken on paper before any code. When the mechanism
+    is sound but review keeps finding one more site that skips it, stop hunting: list every site in one pass for the
+    reviewer to check, then make skipping it fail to compile. When one part of a change keeps failing while reviewers
+    have cleared the rest, split it: restore that part to main's behaviour, land the cleared rest, and give the
+    failing part its own design and change.
 
 15. **Review before you call a batch done.** Revisit the touched code, and at the end of a larger piece of work the
     codebase as a whole, for: clean separation between modules; readable code; tests that prove behaviour and would
@@ -115,7 +134,8 @@ Rules about how I write docs and status reports are in
 17. **Agents get mandates, not only tasks.** Every agent owns an outcome, and its brief says so: the goal it owns;
     challenge the lead's decisions with evidence; identify unasked risks and opportunities, ranked; fix what's clear.
     Pair each concrete task with that mandate and ask for ranked findings in each report. The best finds come unasked;
-    narrow briefs cap agents at the lead's own blind spots.
+    narrow briefs cap agents at the lead's own blind spots. In a round fixing review findings, an unasked behaviour
+    change is proposed, not made: it widens what the confirm must check and invites the next round.
 
 18. **Briefs are thorough.** An agent knows only its brief. Give it the goal, what's already ruled out, the files and
     docs worth reading, the scope, and every principle that governs the work, stated in the brief (the code layout
@@ -126,12 +146,15 @@ Rules about how I write docs and status reports are in
     time. While its job runs, the stream prepares its next step somewhere else (a sibling worktree, never the one whose
     job is running); if the next step depends on the result, it prepares the item after. New findings join a backlog
     list; they don't get a new agent. Priority is set when picking which item gets a stream: regressions and anything
-    worse than the bar first. A queue of jobs nobody will read is the bottleneck, not a plan.
+    worse than the bar first. A queue of jobs nobody will read is the bottleneck, not a plan. An idle slot is never
+    the resting state: when every queued job waits on something only I can give, slots take independent work from the
+    backlog (quality items, design notes, measurements), and a lead whose agents have all finished schedules its own
+    next check instead of waiting to be woken.
 
 20. **Clean up as you go.** When a change lands, remove its worktree and every scratch worktree tied to it (after
-    checking it's clean and its notes are kept elsewhere). Agents remove a scratch copy once the evidence it produced is
-    recorded. Watch free disk space at each status pass. A full disk breaks tests and costs reruns, and leaving cleanup
-    for later pushes the job onto me.
+    checking it's clean, its notes are kept elsewhere, and no queued job still points at it). Agents remove a scratch
+    copy once the evidence it produced is recorded. Watch free disk space at each status pass. A full disk breaks tests
+    and costs reruns, and leaving cleanup for later pushes the job onto me.
 
 21. **Never undo others' work.** Other sessions and agents may be editing the same tree: read what they're editing
     without writing to it, never revert their changes, and stop only processes you started yourself, by their id.

@@ -29,7 +29,9 @@
 5. **Settings are declared by the component that reads them.** Each is typed, and declared with its default, its meaning,
    and whether it may change while running (`ReplicationSettings.backupTimeout`). Extensions declare theirs too. Each
    component hands its settings over through what its assembly gets from it; the configuration module only collects
-   and resolves them, refusing to start when two declare the same name.
+   and resolves them, refusing to start when two declare the same name. A declared setting must reach what it
+   governs: production factories take their settings as required parameters, with no default arguments a caller can
+   silently fall back on, and each setting has a test that changing it changes the behaviour it names.
 
 6. **Every source can override any setting, on by default:** files, override maps, and the environment (variables under
    the product's prefix). A value set by a runtime change wins over every other source. The effective configuration

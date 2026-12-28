@@ -51,6 +51,11 @@
 8. **Each module calls only the platform API of its minimum supported version,** checked by the build, since customers
    run older runtimes than the one we build with.
 
-9. **Proving compatibility with another product:** run the same specifications against both, with one runner each, and
+9. **Time crosses processes as remaining durations, never as instants from the sender's clock.** A retention, lease
+   or deadline handed to another process travels as the time left, measured at the moment of sending, and the
+   receiver applies it from its own clock, so two clocks never meet. State handed over keeps the deadlines it already
+   had: a transfer never restarts them, or an expired result comes back on the new owner.
+
+10. **Proving compatibility with another product:** run the same specifications against both, with one runner each, and
    run that product's own test suite unchanged against ours, judged against a known-failures ratchet
    ([test-strategy.md](test-strategy.md)).

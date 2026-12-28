@@ -156,10 +156,14 @@ packages, types) is in [code-style.md](code-style.md).
 ## Libraries
 
 23. **Own small libraries for what no good library covers; use mature third-party libraries freely.** Don't write an
-    in-house replacement for a mature library (a TOML parser, say). Don't depend on a personal library either: copy
-    what's useful from it into the project's own small modules. For code that embeds in customers' processes, weigh
-    what a library adds to their classpath (few transitive dependencies, or shaded), and record the choice in a
-    decision record. Copied code keeps a comment naming where it came from, and its licence notices.
+    in-house replacement for a mature library (a TOML parser, say). A known hard problem (resolving generic types,
+    parsing, date and time arithmetic) goes to a proven library from the first fix; when review finds a second hole
+    in hand-written code for one, switch to a library instead of patching again. Don't depend on a personal library
+    either: copy what's useful from it into the project's own small modules. For code that embeds in customers'
+    processes, weigh what a library adds to their classpath (few transitive dependencies, or shaded), and record the
+    choice in a decision record. Code copied from outside the repository keeps a comment naming where it came from,
+    and its licence notices verbatim in the file, as licences such as Apache 2.0 require; code moved within the
+    repository needs neither, since version control already records its history.
 
 24. **A library exists for a real use, and is then complete for its concept.** Whether a library (or any module,
     behaviour or contract member) exists at all follows a real need ([README.md](README.md), “Behaviour follows a real

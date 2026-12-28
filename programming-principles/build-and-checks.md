@@ -34,7 +34,8 @@
    1. a missing brace, a blank line missing after a signature or added after an init or scope block's opening line, a
       statement wrapped at a dot, an operator or an `=`, an annotation sharing its declaration's line;
    2. a type's equality split apart or written without its hash or display;
-   3. a published constructor that can fail, a published data class, a published lookup by a typed key;
+   3. a published constructor that can refuse its arguments (one whose only failure is the caller's own contained
+      code is fine, per code-style rule 30), a published data class, a published lookup by a typed key;
    4. a name joined by hand where a function nests it;
    5. a collection asserted equal to one built in place, an act inside its assertion, a sentence pinned in full;
    6. a roundabout spelling where a direct form says what's meant;
@@ -51,6 +52,25 @@
    state in compiled classes, type parameters declared invariant where they could vary (read from the compiled classes'
    metadata, which holds each member's types as written), and calls only to the platform API of each module's minimum
    version. Everything else is left to review.
+
+   A check reads what it judges in the form the tools themselves use: code through the language's syntax tree or
+   lexer, never raw text, which formatting, aliases and literals fool; build facts (output folders, source sets)
+   from the build's own model, read when the check runs. A text heuristic standing in for the real structure costs
+   a review round for every form it misses. Where the real structure is out of reach, narrow the check to what it
+   can judge with certainty, and leave the rest to review.
+
+   Every check has a canary: a build test that plants one violation in the real build's layout and configuration
+   (paths and source sets taken from the build's model, never a fixture's copy of them) and expects the refusal. Unit
+   tests on literal inputs prove the rule; only the canary proves the check still looks where the code is. A check
+   whose canary passes silently checks nothing. A check that selects what it inspects by name, prefix or type fails
+   when it recognises nothing, so a rename can't turn it into a pass. Likewise it flags what it can't fully read (a
+   type it can't resolve, a class it can't load) rather than skipping it, and its doc promises only what it reads, so
+   a gap shows up as a flag in the build, not as a review finding. A check is retired only after its replacement is
+   shown failing on every escape the old one caught: replace first, then remove. A check guards against honest
+   mistakes in the team's own code, not deliberate evasion, which review covers: an escape a plausible mistake could
+   produce is a defect, while a contrived construction is a limit its doc names, failing closed where that is cheap.
+   Prefer a scope (a module, a package) to a list of named members: new code inside the scope is covered with no
+   edit, and a check never names code that doesn't exist yet.
 
 4. **The rules apply to the build's own code.** Build logic is code: it reads as code-style says, and the source rules
    run over its sources and file names too, so a rule added reaches the build itself.
@@ -82,7 +102,13 @@
    | `fuzzing` | Searches for new failing inputs for a configurable duration; never gates |
    | `compatibility` | An adapter against the product it adapts |
 
-   A command whose modules have nothing to run skips without starting a process.
+   A command whose modules have nothing to run skips without starting a process. The full gate runs to the end even
+   after a failure (Gradle's `--continue`), so one failure never hides the tasks after it, and a result's counts
+   always cover every module. A gate run, and every build a test starts, reads its inputs fresh, never through
+   file-system watching (Gradle's `--no-watch-fs`): watching is a speed aid for interactive builds, and a missed edit
+   turns into a green result on stale classes. A change that adds a dependency first builds the one module that uses
+   it, in the same environment the gate runs in (offline, if the gate is), so a dependency that won't resolve costs
+   one module's build, not a full gate.
 
 8. **A change to the build's conventions reruns only what reads them,** never a compile or a test. Code that tasks carry
    from one build to the next is loaded from a classpath of its own, apart from the conventions. A choice the

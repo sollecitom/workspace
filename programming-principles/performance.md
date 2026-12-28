@@ -18,7 +18,9 @@
 3. **A variant per machine size, not a trade-off between sizes.** When a change helps one size and costs another, keep
    both behind a strategy, chosen automatically from what the runtime detects (CPUs, maximum heap), with configuration
    able to override. Measure each optimisation at each size that matters, imitating small machines by capping a
-   process's CPUs and memory, and drop only a change that pays at no size.
+   process's CPUs and memory, and drop only a change that pays at no size. The same goes for every internal value that
+   sizes threads or memory: it derives from the machine (through an injected view, so tests can vary it), never a
+   fixed number, and a test shows a small and a large machine each getting a bounded value.
 
 ## The per-operation path
 
@@ -47,7 +49,19 @@
 
 9. **Budgets gate.** What a call allocates and what an entry holds stay under a promised line, measured in a process of
    their own, one test class at a time, so no other test's allocation counts. The full gate runs them. Each line's
-   comment says what the line is.
+   comment says what the line is. Deterministic lines (bytes, entries, thread hand-offs) always gate. A time line gates
+   only on a quiet machine: the full gate judges it only when the load per processor at the measurement's start is at
+   or below a stated threshold, and otherwise reports it as not judged, with the load. A busy machine then never fails
+   the gate or costs a rerun, and a gross slowdown is still caught on a quiet one. A line measures what is really
+   there: rounding, averaging or repeated runs never hide a real cost, such as an allocation every few calls. The cost
+   is removed, or the line rises to the true figure with a comment naming it. A byte or hand-off figure that moves with
+   machine load is a defect in the measured path, not noise: make the path deterministic before trusting its line.
+   Allocation is measured with the runtime's optimisations that remove allocations switched off (escape analysis on
+   the JVM), since whether they fire depends on the compiler's state. The figures are upper bounds, not what
+   production sees. Changing a measuring condition re-measures every line on the same unchanged code and lists old and
+   new figures per line; that moves the yardstick, not the limit, so it is never a loosening. Both conditions run on
+   the same fixtures and load controls, and each rebased line keeps at most its old absolute slack above the new
+   figure, never a fresh percentage margin.
 
 10. **Benchmarks measure; they never gate.** The build compiles them but doesn't run them. A module can name a baseline
     among a parameter's values, and each run then reports the others as ratios to it. Each run is kept with its

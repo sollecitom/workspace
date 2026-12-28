@@ -1,12 +1,16 @@
 # Test strategy
 
 > **Goals:** a green build means the change works and nothing else broke. A red build says what broke and gives a way
-> to replay it. Either answer comes fast enough to ask for it on every change. So each behaviour is proven once, at its
+> to replay it. Either answer comes fast enough to ask for it on every change. So each behaviour is proven at its
 > level, by a test that can't pass for the wrong reason, and a failure replays from its seed.
 
-Each test trades granularity, effectiveness and speed. Spend each where it buys the most, and test nothing twice at
-the same level. How a single test reads (titles, arrange-act-assert, factories, assertions) is in
-[test-style.md](test-style.md).
+Each test trades granularity, effectiveness and speed. Spend each where it buys the most. What matters most, in order:
+that a test states the intended behaviour (rule 1), that it is fast and deterministic, and that it reads as a sentence.
+Tests matter as much as the code under any deadline; holding them to this needs no extra review, only these questions
+asked of each new test. Overlap matters least: a few tests covering the same ground, especially at different levels,
+cost less than hunting them down, so extend an existing test rather than copy it, and don't chase the rest. One test
+may assert several claims about one act, one assertion per claim. How a single test reads (titles,
+arrange-act-assert, factories, assertions) is in [test-style.md](test-style.md).
 
 ## What a test proves
 
@@ -14,7 +18,10 @@ the same level. How a single test reads (titles, arrange-act-assert, factories, 
    concrete example of the scenario, and confirm the behaviour, watching the test fail first. No test asserts how the
    code works (internal calls, message sequences, data structures, which class did what). The litmus test: would it
    still pass after rewriting the implementation from scratch behind the same contract? If not, it tests the code, and
-   it's rewritten, or retired once its behaviour is proven elsewhere.
+   it's rewritten, or retired once its behaviour is proven elsewhere. The intended behaviour is what the contract
+   promises and a customer should get (for an adapter, what the product it stands in for does). Existing code, the
+   code being replaced included, shows which behaviours exist but is never the oracle: where it differs from the
+   intent, the test states the intent and the code is fixed.
 
 2. **A test proves what the compiler can't.** It never asserts what a type already fixes: a final override's value, a
    constant, which sealed case a value is when its type says so, a property a constructor set and that's read straight
@@ -41,17 +48,21 @@ the same level. How a single test reads (titles, arrange-act-assert, factories, 
    on. Tests check identities and multiplicities, never aggregate counts. A claim about processes is tested with real
    processes. Watch every new test fail once, with its premise broken, before trusting it, and against the most
    plausible wrong implementation, not only a missing one: an immediate or made-up answer, a reordering, an empty
-   trace, a stub. A test that only fails against `TODO()` proves the code exists, not that it behaves.
+   trace, a stub. A test that only fails against `TODO()` proves the code exists, not that it behaves. A test arranges
+   its state through the entry points the product uses: a helper that sets the outcome directly (an already-proven
+   state, say) skips the very path where the bug lives.
 
 8. **Trimming never leaves a test that can't fail.** A screen still shows what an action did; whatever a removed check
-   covered is proven somewhere named.
+   covered is proven somewhere named. Nor is a bound or a gate loosened to let a change pass: a check that fails is
+   fixed at its cause, or the failure is reported and pinned as a named, failing test of the defect it shows.
 
 ## Where a test lives
 
-9. **Each thing tested once, where it lives; higher levels overlap on purpose, a little.** Each rule is proven
-   exhaustively once, by the specification at its level. A few higher-level tests deliberately exercise representative
+9. **Each thing tested where it lives; higher levels overlap on purpose, a little.** Each rule is proven
+   exhaustively by the specification at its level. A few higher-level tests deliberately exercise representative
    paths through each module, because they catch wiring the module tests can't. Don't flag that overlap as
-   duplication; do flag the same check twice at the same level.
+   duplication. A plain copy of a check at the same level is worth folding when you're in that code, not worth a
+   hunt.
 
 10. **A test lives where its rule is decided, and goes through that decider's own API.** If an extension enforces or
     provides a behaviour, the test lives with the extension. If the host requires extensions to behave a way and
@@ -71,9 +82,11 @@ the same level. How a single test reads (titles, arrange-act-assert, factories, 
     implementation, named `<Implementation>Tests`, never `…SpecificationTests`. A runner may add tests for what only its
     implementation promises (a file store reopened on its folder after a writer died part-way), but never overrides the
     specification's tests. Every implementation of a contract runs its contract's specification, checked by the build,
-    even while the implementation is only a signature. A use case's specification is named after it
-    (`OrdersWriting`, `OrdersWritingSpecification`), so looking up the use case finds its contract, its proof and its
-    callers.
+    even while the implementation is only a signature. A contract promises only what a test can hold an implementation
+    or caller to; a clause no test can check is dropped, never kept by inventing a declaration for it. Each promise a
+    contract states is tested through every entry point that can break it (a direct call, a dry run, a planned batch),
+    not only the one that first came to mind. A use case's specification is named after it (`OrdersWriting`,
+    `OrdersWritingSpecification`), so looking up the use case finds its contract, its proof and its callers.
 
 13. **One specification per component.** Where a component's implementations do several use cases, or a contract
     extends others, one specification combines theirs, named for what it specifies
@@ -109,7 +122,9 @@ the same level. How a single test reads (titles, arrange-act-assert, factories, 
     threads work runs on, and the seed itself, each a capability of its own. A failure prints its seed, and an
     environment variable replays it. Distributed faults are injected at named phases through test kits
     (`faults.holdNext(CallPhase.BeforeAdmission)`, continuing once `hold.reached()`), never by sleeping. Tests wait on
-    conditions, never on time (`awaitUntil`, `eventually`, bounded by `LONG_ENOUGH`).
+    conditions, never on time (`awaitUntil`, `eventually`, bounded by `LONG_ENOUGH`). Nor do they depend on the machine
+    they run on: no real name lookups (a refused name is one the parser rejects, or one a resolver the test controls
+    refuses), and sockets bind loopback only, so a run never needs a network or raises a firewall prompt.
 
 19. **Randomised inputs from our own generators.** Generators are endless lazy sequences, drawn afresh per test from the
     test's platform, never from the global `Random`. `X.random()` is one value, `X.randoms()` as many as a test takes,
@@ -117,7 +132,15 @@ the same level. How a single test reads (titles, arrange-act-assert, factories, 
     `String.invalidCases()` texts that aren't valid Unicode. A value only compared by identity, whose text no outcome
     depends on (an idempotency key), comes from its type's own factory, as customers make it. A randomised test checks
     cases one by one (`orders.cases().take(100).forEachCase { order -> … }`), and a failure names the case's number,
-    its input and the seed.
+    its input and the seed. A stateful mechanism with many interacting steps (a store's planner, a queue, a protocol)
+    also gets a seeded sequence test against a plain reference model, comparing after every step, on a budget small
+    enough for the normal suite. It runs over every implementation of the mechanism, not only the test double, and it
+    checks the promises between stages at every step (what an early stage accepted, a later stage never refuses).
+    It varies the timing of every recovery step too: a harness that always recovers at once (resyncs the moment a
+    copy falls behind, retries the moment a call fails) hides every defect that lives in the window before recovery.
+    Hand-picked sequences prove the cases someone thought of; the model finds the rest.
+    It earns its place by failing, unprompted, on a defect review found. When review finds a second defect of one
+    class by hand, that is the cue to build one, before fixing the instance.
 
 20. **Tests come before the code, reporting “not implemented yet”.** From the start, a test says what the product
     promises, written as it will be once the code keeps the promise, and never bent to pass. Code not built yet is a
@@ -129,7 +152,10 @@ the same level. How a single test reads (titles, arrange-act-assert, factories, 
 21. **Fast, granular tests inform the work; long runs only confirm.** Every fix and feature comes with the fastest test
     that proves it: a unit test, a randomised model check, deterministic fault staging (a message dropped at a named
     phase), a per-call budget rather than a wall-clock benchmark. Each class of data loss gets a fast deterministic
-    regression test, not only a simulation seed. A fast correctness gate (seconds to a couple of minutes) runs on every
+    regression test, not only a simulation seed. A case a seed happened to find is written out as an explicit sequence,
+    never pinned as that seed: a change to the generators moves the seed off the case, and the test then passes
+    while covering nothing. Random suites reach a class of cases through what their generators can build, never
+    through a lucky seed. A fast correctness gate (seconds to a couple of minutes) runs on every
     change; hours-long fault runs and container suites confirm, they don't discover. Allocation and GC checks are their
     own isolated tests, never folded into behaviour tests.
 
@@ -253,9 +279,11 @@ the same level. How a single test reads (titles, arrange-act-assert, factories, 
 ## Moving to a new structure
 
 32. **A migration rewrites the suite; it doesn't copy it.** The old tests stay, untouched and running, until the whole
-    migration is complete: they are the safety net and the record of what the product does. Each new test is written
-    against both the code and the old tests that cover it. Every behaviour an old test pins gets a new test, at the
-    level where it belongs ([Levels and kinds](#levels-and-kinds)), once: duplicates go, slow tests become fast ones,
-    and code that resists a good test changes until it doesn't. A behaviour leaves the old suite only when a new test
-    pins it, and the old suite is deleted only when nothing in it is left unpinned. Other work pauses during the
-    migration, so the target doesn't move under it.
+    migration is complete: they are the safety net and the record of what the product does. Each new test states the
+    intended behaviour (what the contract promises and a customer should get), never the existing code or its
+    structure: the old code and the old tests that cover it are where behaviours are found, not the oracle, and where
+    they differ from the intent the test states the intent and the code is fixed. Every behaviour an old test pins gets
+    a new test, at the level where it belongs ([Levels and kinds](#levels-and-kinds)); some overlap across levels is
+    fine, slow tests become fast ones, and code that resists a good test changes until it doesn't. A behaviour leaves
+    the old suite only when a new test pins it, and the old suite is deleted only when nothing in it is left unpinned.
+    Other work pauses during the migration, so the target doesn't move under it.

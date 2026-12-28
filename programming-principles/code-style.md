@@ -22,7 +22,26 @@ code: production, tests, build logic, scripts. The build refuses what a machine 
 
 3. **Phases, in order.** A function reads as a sequence of phases, never interleaved, as arrange, act and assert do in a
    test. Each phase is a named function or a short block set apart by a blank line. An override or a callback delegates
-   to a function that names what it does: `close()` calls `printTestCounts()`.
+   to a function that names what it does: `close()` calls `printTestCounts()`. Everything that can fail (validating,
+   size arithmetic, allocating, copying) comes before the first change to state that others can see. The new state is
+   prepared to one side, then published in one step, so a refusal or an out-of-memory error leaves the old state whole
+   and usable. A test injects the failure and then uses the object again. The publishing step itself cannot fail, and a
+   step that must always complete, such as releasing what was taken or closing, completes in `finally`. Where a failure
+   genuinely can't be rolled back (running out of memory for small bookkeeping, say), one process-wide policy handles
+   it, never a special case per component. Size and capacity arithmetic can't wrap: it uses exact operations, or
+   compares a request against what remains instead of summing. A shared count changes by applying one's own delta
+   under its lock, never by writing a total computed earlier, which would lose a concurrent change. Closing several
+   things attempts every close, keeps the first failure and suppresses the later ones onto it, through one shared
+   helper rather than a loop written at each site. What a unit of work registers (listeners, subscriptions, handles)
+   is staged and takes effect only when the unit commits, so a unit that is undone is dropped without running
+   anything, least of all customer code; a cleanup step that runs after a rollback is a mechanism to remove, not to
+   guard. Notices to listeners go through one serial queue, so a listener whose callback causes a change hears of it
+   after it returns, never re-entered. A bounded wait ends on its own remaining bound, counted from its own start, so
+   it ends even when the clock it was given stands still; it never restarts the whole wait after a wake-up.
+   Interrupting a stop or a close never skips its bounded steps: it finishes them, keeps the interruption, and
+   restores the thread's interrupt flag when it returns. That holds only for stop steps, chosen by the caller through
+   their own entry point: an interruption thrown by a step that publishes or applies something is still that step's
+   failure, never read as success.
 
 4. **The subject leads, left to right.** What a function acts on is its receiver: `module.pomFile()`,
    `project.library(alias)`, `request.encode()`, `endpoint.start(log)`. Chains beat nesting, so a helper is never
@@ -116,7 +135,10 @@ code: production, tests, build logic, scripts. The build refuses what a machine 
     it, briefly. A few short lines a reader takes in at a glance: “Endpoints that work alone can still fail together
     on one server”, then a short list of what's not obvious (one server per class, so tests run one at a time; a
     nested class per method; the last test catches a method with no class), not nine lines narrating each test. No
-    machine can tell whether a comment is needed, so review holds this.
+    machine can tell whether a comment is needed, so review holds this. History never goes in a comment: where code
+    came from, who wrote it and what it replaced are in version control, and copyright is in the licence file. The
+    one exception is code copied from outside the repository, which keeps its source and licence notices
+    ([architecture-and-modules.md](architecture-and-modules.md), rule 23).
 
 14. **A doc comment is for the people who use a declaration.** A `/** … */` comment shows wherever the declaration is
     used, and in generated docs, so it says what callers need: what the declaration does, promises and refuses. A
@@ -137,7 +159,8 @@ code: production, tests, build logic, scripts. The build refuses what a machine 
 17. **Names say what a thing is, in the domain's words, so they read without context.** A constant names its quantity
     (`MAX_LENGTH`, not `LONGEST`). A function says what it does (`awaitApplied`, not `applied`). A boolean reads as a
     question (`isClosed`). A type is named for what it represents, never for how it's built today. A name that needs its
-    comment to be understood is renamed.
+    comment to be understood is renamed. A failure is named for what the code observed, never for an intent or a cause
+    it can't know: `CustomerCodeThrew`, not `CustomerCodeFailed`, since the customer may have thrown on purpose.
 
 18. **Names stand alone.** A type's or file's name says its subject and its role, so it reads without its package or
     folder, and a search result, an open tab or a stack trace says what it is: `OrdersWritingSpecification`, not
@@ -172,7 +195,11 @@ code: production, tests, build logic, scripts. The build refuses what a machine 
 23. **Context parameters carry ambient capabilities only:** the clock, logging and metrics, the caller's identity,
     cancellation, the threads to run on, and randomness in tests. Never business data, and never on a contract another
     language calls. Best is putting a capability in scope once, near the top of the call stack, and never referencing it
-    again: a build plugin's `apply` opens `with(project)` once around its `Project.` steps.
+    again: a build plugin's `apply` opens `with(project)` once around its `Project.` steps. One unit of work reads the
+    clock once and passes that instant down, so every decision in it (expired or not, what to charge, what to undo)
+    agrees on the time. The type holds that rule: only the unit's owner can reach the clock, and everything below it
+    receives the instant, so a second reading can't be written. A bounded wait's own elapsed time is not a reading of
+    that clock: it is measured on the runtime's monotonic clock, inside the one shared wait helper and nowhere else.
 
 24. **Utilities name the goal, and each common use has its direct form.** A call says what it wants, never how the value
     is produced; the how lives once, inside the utility. “A valid idempotency key, any one” is
@@ -204,12 +231,19 @@ code: production, tests, build logic, scripts. The build refuses what a machine 
 
 29. **A type offers only what all its values can do; a role only some values play is its own type.** Every name is
     validated text, compared exactly. Only a name that holds other names can nest them, so nesting belongs to a
-    `Namespace` type wrapping the name: `namespace.nested("ceiling")` gives a `Name`, and a `Name` has no `nested`.
+    `Namespace` type wrapping the name: `namespace.nested("ceiling")` gives a `Name`, and a `Name` has no `nested`. A
+    boundary rule the compiler can hold lives in the types, not in a run-time check or a reviewer's eye: a distinct
+    type is built where the outside value enters (customer code as a `CustomerCallback`, say), and the APIs that need
+    the rule accept only that type. A type that holds such a value uses it only through its own methods and never hands
+    it back: no member's signature names the held type in any position (the type itself, its class, an array, a generic
+    argument or bound, a function type), and one check over a whole scope holds this, rather than a list of the escapes
+    found so far.
 
 30. **A type whose creation can fail is created through a factory** on its companion (`Name.of(text)`,
     `Timeout.of(30.seconds)`), with a private constructor. The call then reads as one that may refuse, and the
-    factory's doc says what it refuses. Values validate on creation; broken invariants throw (`require`), impossible
-    states fail loudly (`error(…)`).
+    factory's doc says what it refuses. The rule is about refusing arguments, so the type can never be built
+    invalid. A constructor whose only failure is running the caller's own code, contained, is outside it. Values
+    validate on creation; broken invariants throw (`require`), impossible states fail loudly (`error(…)`).
 
 31. **Typed hierarchies with exact-argument factories, never keyed bags.** A value with cases is a typed hierarchy: each
     case is created with exactly the typed facts it needs, read by its properties, and told apart by its type. It is
@@ -277,8 +311,15 @@ code: production, tests, build logic, scripts. The build refuses what a machine 
     original.
 
 43. **Expected outcomes are sealed results; exceptions are for bugs.** Inside a system, an expected failure is a case of
-    a sealed result, each component's own. At a boundary, `runCatching` catches, and cancellation is always rethrown.
-    What customers see is in [api-and-sdk-design.md](api-and-sdk-design.md).
+    a sealed result, each component's own. At a boundary, one named failure policy catches: it passes the runtime's own
+    fatal failures (running out of memory, say) and cancellation on, and translates the rest. Every broad catch goes
+    through it, and a build check refuses a bare catch of the root exception types anywhere else, because a hand-written
+    catch-all is where fatal failures get swallowed. Anything customer code hands back runs customer code when touched
+    (an exception's message, its text form, equality): describe or compare it only inside the same containment, through
+    one shared helper with a safe fallback such as the class name. A value customer code returns is checked non-null
+    inside that containment, once, in the helper every call goes through, since code in another language can return
+    null whatever the declared type says. What customers see is in
+    [api-and-sdk-design.md](api-and-sdk-design.md).
 
 44. **Experimental and incubating language features may be used.** Their warnings are turned off once, centrally (the
     compiler opt-ins in the build conventions and the inspection profile), never at a call site.
@@ -291,7 +332,9 @@ code: production, tests, build logic, scripts. The build refuses what a machine 
 46. **Small files, split by concept.** The build refuses a main source file over a line limit (we use 500). A closed
     hierarchy whose cases nest stays in one file, because the language declares nested classes only in the outer body,
     so its cases take as few lines as the rules allow. An open family's members each take a file of their own, in
-    their part.
+    their part. Test files split by concept too, one concept's behaviours per test class, though the build doesn't
+    count their lines. A file reaching the limit is a signal to split it, never a reason to bend its tests or move code
+    out piecemeal.
 
 47. **Packages are parts, at every level, under a prefix each module owns.** A package groups what changes together, as
     a module does. The core of a module sits at its root package, each coarse logical part is a package under it, and a
