@@ -312,7 +312,10 @@ code: production, tests, build logic, scripts. The build refuses what a machine 
 
 43. **Expected outcomes are sealed results; exceptions are for bugs.** Inside a system, an expected failure is a case of
     a sealed result, each component's own. At a boundary, one named failure policy catches: it passes the runtime's own
-    fatal failures (running out of memory, say) and cancellation on, and translates the rest. Every broad catch goes
+    fatal failures (running out of memory, say) and the caller's own cancellation on, and translates the rest. In coroutine
+    code that means a cancellation thrown while the caller is no longer active; one thrown while it still is (a timeout, a
+    cancelled task it awaited) is the step's own failure. Blocking code can't be cancelled that way, so there every
+    cancellation is the awaited task's failure. Every broad catch goes
     through it, and a build check refuses a bare catch of the root exception types anywhere else, because a hand-written
     catch-all is where fatal failures get swallowed. Anything customer code hands back runs customer code when touched
     (an exception's message, its text form, equality): describe or compare it only inside the same containment, through
