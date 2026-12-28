@@ -96,7 +96,7 @@ license_notes:
   GPL-2.0-with-classpath-exception-2.0: "Use it only as an unmodified library dependency, preserve notices, and do not modify or republish the covered code outside the classpath-exception model."
   LicenseRef-CDDL-GPL-CE: "Be explicit about relying on the classpath-exception branch, preserve notices, and avoid modifying or republishing the covered code."
   LicenseRef-CDDL-GPL: "Treat this as a consciously approved dual-license dependency, preserve the license text and notices, do not modify or copy the covered source into our codebase, and be prepared to explain which licensing branch we are relying on."
-  FSL-1.1-ALv2: "Source-available, not OSI open source: any use is permitted except a Competing Use (offering the software, or something substantially similar, to others as a commercial product or service), and each release becomes Apache-2.0 two years after publication. Approved by the owner on 28 December 2026 for Liquibase, used only to migrate our own services' databases. Any other FSL dependency, or a product that offers schema migration to others, needs a new decision."
+  FSL-1.1-ALv2: "Source-available, not OSI open source: any use is permitted except a Competing Use (offering the software, or something substantially similar, to others as a commercial product or service), and each release becomes Apache-2.0 two years after publication. Each FSL dependency needs an explicit decision by the owner, recorded with its scope: the dependency, what it is used for, and why that use is not a Competing Use."
 
 package_overrides:
   - package_prefix: pkg:maven/com.google.cloud.tools/jib-gradle-plugin@
@@ -135,6 +135,3 @@ package_overrides:
   - package_prefix: pkg:maven/jakarta.xml.bind/
     license: EDL-1.0
     reason: Jakarta XML Bind API artifacts inherit Eclipse Distribution License 1.0 from the published parent project.
-  - package_prefix: pkg:maven/javax.xml.bind/jaxb-api@
-    license: LicenseRef-CDDL-GPL
-    reason: jaxb-api is published under the JAXB dual CDDL/GPL license family even though the child artifact omits a direct license block.
