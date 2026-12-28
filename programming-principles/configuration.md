@@ -19,7 +19,9 @@
    automatic are cases too. No booleans, strings, `0`, `-1` or `""` carrying meaning:
    `retries: { exponential: { initial: "100ms", max: "30s" } }` or `retries: { off: {} }`, never `retries: -1`.
 
-3. **Durations carry units:** `"30m"`, `"6h"`, `"1d"`, `"500ms"`, in files, command-line properties and defaults alike.
+3. **Quantities carry units:** durations (`"30m"`, `"6h"`, `"1d"`, `"500ms"`) and sizes (`"1MiB"`, `"512KiB"`), in files,
+   command-line properties and defaults alike. A bare number is refused, and each value is checked against the range
+   its use accepts (a size buffered into an array can't exceed the largest array).
 
 4. **Readable, extensible and versioned,** schema and values alike, each value versioned on its own
    ([compatibility-and-wire-formats.md](compatibility-and-wire-formats.md)).
