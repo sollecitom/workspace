@@ -135,6 +135,3 @@ package_overrides:
   - package_prefix: pkg:maven/jakarta.xml.bind/
     license: EDL-1.0
     reason: Jakarta XML Bind API artifacts inherit Eclipse Distribution License 1.0 from the published parent project.
-  - package_prefix: pkg:maven/javax.xml.bind/jaxb-api@
-    license: LicenseRef-CDDL-GPL
-    reason: jaxb-api is published under the JAXB dual CDDL/GPL license family even though the child artifact omits a direct license block.
