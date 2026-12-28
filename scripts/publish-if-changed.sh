@@ -2,19 +2,13 @@
 # Publishes the current repo to Maven Local, but only when its published artifacts actually differ from the
 # state recorded in publication-state.properties. Run from the root of the repo being published.
 #
-# Usage: publish-if-changed.sh [--with-configuration-cache]
-#
-#   --with-configuration-cache  keep Gradle's configuration cache enabled for publishToMavenLocal.
-#                               Off by default: most repos here have publication tasks that are not
-#                               configuration-cache compatible. gradle-plugins opts in.
+# Usage: publish-if-changed.sh
 set -euo pipefail
 
-use_configuration_cache=false
-case "${1:-}" in
-    --with-configuration-cache) use_configuration_cache=true ;;
-    "") ;;
-    *) echo "Unknown option '$1' (supported: --with-configuration-cache)" >&2; exit 2 ;;
-esac
+if [ "$#" -gt 0 ]; then
+    echo "publish-if-changed.sh takes no arguments; got '$*'." >&2
+    exit 2
+fi
 
 props_file="gradle.properties"
 state_file="build/publication-state/publication-state.properties"
@@ -91,11 +85,7 @@ cleanup() {
 }
 trap cleanup EXIT
 
-if [ "$use_configuration_cache" = true ]; then
-    ./gradlew publishToMavenLocal
-else
-    ./gradlew --no-configuration-cache publishToMavenLocal
-fi
+./gradlew publishToMavenLocal
 
 write_tracked_state
 trap - EXIT
