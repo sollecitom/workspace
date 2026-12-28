@@ -2,6 +2,14 @@
 
 Ideas measured or designed but not implemented. Numbers are from 2026-10-07 (11-core laptop).
 
+## Gradle daemon
+
+On in every repo since 28 December 2026 (`modulith-example/docs/gradle-configuration-speed-plan.md`, decision 1).
+
+- Risk seen: a daemon started from a sandboxed process is reused by a later build and can't reach Docker, so Jib fails.
+- Remedy: agents build with `--no-daemon`, so no sandboxed process leaves a daemon behind (plan, decision 12). A daemon
+  that fails this way is stopped by its pid, or with `./gradlew --stop` from a shell outside the sandbox.
+
 ## Kotlin compile daemon
 
 Not used: Kotlin compiles in-process inside the warm Gradle daemon, so the compiler stays JIT-warm without a second

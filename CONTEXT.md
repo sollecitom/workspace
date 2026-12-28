@@ -96,7 +96,9 @@ In sandboxed environments (e.g., Meta OnDemand), network access may be blocked. 
 - `validatePlugins` task fails (needs worker daemon sockets)
 - Maven Central / Gradle Plugin Portal unreachable
 
-**Fix**: Skip network-dependent tasks (`-x validatePlugins`) or use `--offline` if all dependencies are cached.
+Agents build with `--no-daemon` (`./gradlew --no-daemon …`, or `env GRADLE_OPTS=-Dorg.gradle.daemon=false just <recipe>`). Gradle picks a daemon by its start-up JVM options alone, which every repo shares, so a daemon started inside an agent's sandbox would otherwise serve the owner's later builds, and the owner's daemons would run agents' builds outside their sandbox.
+
+**Fix**: in a shell outside any sandbox, a network failure like the ones above means the build ran in a reused daemon that a sandboxed process started. Stop that daemon by its pid (a build run with `--info` prints the pid of the daemon it used; `./gradlew --status` lists the running daemons), or run `./gradlew --stop` in a shell outside the sandbox, then build again. A build that itself runs inside a sandbox can skip network-dependent tasks (`-x validatePlugins`) or use `--offline` if all dependencies are cached.
 
 ### Jib and Configuration Cache
 
