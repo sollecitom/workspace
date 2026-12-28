@@ -88,14 +88,16 @@ Status: change A (swissknife) and the Pulsar v5 design are running. Pushing wait
 
 | Change | Contents | Repo | Status |
 |---|---|---|---|
-| A | Items 2, 5, 6, 7, 8, 9, 10, 12, 13, 14, the strict-JSON helper (item 1) and the swissknife side of item 4 | swissknife, one release | Running; items 1, 4 and 6 get a design review first |
+| A | Items 2, 5, 6, 7, 8, 9, 10, 12, 13, the strict-JSON helper (item 1, validated with jackson-core's streaming parser), the body size limit (item 4, default `1MiB`) and the non-suspending failure policy | swissknife, one release | Running; designs reviewed (change-a-designs.md), fixes folded in |
 | B | Items 3 and 11, opt-ins, `tooling.parallel`, git-version removal | gradle-plugins and every repo's `gradle.properties` | Not started |
-| C | Strict-JSON call sites, body size limits (item 4) | pillar, gateway, services | Waits on A |
+| C | Strict-JSON call sites (pillar's `LogsAssertions`, element's base64-cursor filters), silent number narrowing (element `IndexJsonSerde`, pillar `MonthAndYearJsonSerde` and `IntegerToggleValueJsonSerde`), body size limits wired into pillar's `GunZip` and the services' configuration tests, one shared lens-failure handler (http4k's status text throws on a line break) | pillar, gateway, services | Waits on A |
 | D | Response-validation spike (item 14) | swissknife | Folded into A |
 | E | Gradle 9 decision record | modulith-example plan | Not started |
 | F | Pulsar v5 migration | swissknife, pillar, services, examples | Design done; two design reviews running |
 | G | From alternatives.md: align reactor-netty with `reactor-bom` 2026.0.1 and kotlin-reflect with the Kotlin version; drop Guava (JDK, and Caffeine for the gateway's token cache), semver4j (Gradle's version constraints), bcpkix and bcutil; keep the stub NATS adapter out of the modulith image | swissknife, gradle-plugins, pillar, services | Not started |
 | H | A minimum release age (seven days) before the update scripts adopt an image or library release | workspace scripts | Not started |
+| J | The failure policy's suspend form (rethrows cancellation only when the coroutine is no longer active), a helper to describe caught failures safely, the sweep of 47 broad catches, sealed results for the `…OrFailure`/`…OrNull` APIs, and a build check | swissknife and its users | Not started; two reviewers |
+| K | Backlog: bounded request concurrency and a read deadline (the body limit caps one request, not all of them); error bodies as codes with parameters (api-and-sdk-design rule 14) | swissknife, pillar | Not started |
 | I | Backlog: a dead letter path, since a message that keeps failing retries in place for ever and blocks its topic (found by the v5 design) | pillar | Not started |
 
 ## Not verified
