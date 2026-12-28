@@ -123,7 +123,11 @@ Submodules choose a role-specific Kotlin convention. Each inherits the Kotlin li
 
 Swissknife owns the configuration contracts in `configuration-domain`. Starters use `configuration-http4k` to read configuration and pass an `Environment` to consumers. HTTP-capable service modules use `service-http-domain`. The underlying `service-domain` only exposes lifecycle, identity and technology-independent contracts.
 
-Pillar's service starters can use `CompanyConventions` with `AcmeConventions` or `ExampleConventions`. Other modules use individual conventions. Event handlers and dispatch belong to `messaging-domain`. The processor factories, retry behavior and failure policy belong to `messaging-implementation`.
+Pillar's service starters can delegate `Conventions` to `AcmeConventions` or `ExampleConventions`. Other modules use individual conventions. Event handlers and dispatch belong to `messaging-domain`. The processor factories, retry behaviour and failure policy belong to `messaging-implementation`; the factories take the `Environment`, from which the processor reads its retry delays.
+
+The services share one shape (modulith-example's README describes it). A service is created with a `WebService.Companion` factory taking the `Environment` (`WebService.modulithExample(environment)`), and the class behind it is private. It puts its capabilities in scope once, by delegation: `Generators`, `Conventions`, its identity as `ServiceInfo` (from which code takes it as a context parameter), a `LifecycleManager` and the OpenAPI definition. Its modules come from factories extending `ModuleHost` that take the `Environment`. It declares its driven adapters as one set, from which the start-up readiness check (`checkStartupReadiness(environment)`) and the health endpoint's checks derive. It stops through one `stopAll { … }`, each component's `shutdown()` a step taking the `ShutdownScope`.
+
+Every setting the code reads is typed, durations carry their unit, and the component that reads it declares it with its default and meaning, so any source can override it and a bad value is refused at start-up, naming the setting. Swissknife's README lists the library settings; each service README lists its own.
 
 ## Security Scanning
 
