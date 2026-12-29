@@ -135,7 +135,7 @@ verify_daemon_jdks() {
     installed=$(brew list --cask -1)
     for cask in $casks; do
         if ! printf '%s\n' "$installed" | grep -Fxq "$cask"; then
-            echo "Missing the Gradle daemon's JDK, Homebrew cask $cask. Run: just ensure-workspace-requirements" >&2
+            echo "Missing the Gradle daemon's JDK, Homebrew cask $cask: the workspace takes daemon JDKs only from Homebrew casks, whose downloads Homebrew checks, so a JDK installed another way doesn't count. Run: just ensure-workspace-requirements" >&2
             exit 1
         fi
     done
@@ -164,6 +164,9 @@ case "$mode" in
         ;;
     update-java)
         ensure_temurin
+        ensure_daemon_jdks
+        ;;
+    install-daemon-jdks)
         ensure_daemon_jdks
         ;;
     check)

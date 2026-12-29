@@ -1251,6 +1251,8 @@ case "$command_name" in
             git clone "git@github.com:sollecitom/$module.git"
             echo "✓ $module cloned"
         done
+        # The daemons' JDKs are named by the repos' own files, so a fresh workspace can only install them once it has cloned the repos.
+        ensure_workspace_requirements install-daemon-jdks
 
         (
             cd "$start_dir"

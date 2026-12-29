@@ -58,6 +58,19 @@ fresh "temurin" "ADOPTIUM|25" "ADOPTIUM|25" "ADOPTIUM|26"; run install
 [ "$(grep -c '^install --cask temurin@25$' "$sandbox/brew.calls")" -eq 1 ] || fail "temurin@25 is installed once: $(cat "$sandbox/brew.calls")"
 [ "$(grep -c '^install --cask temurin@26$' "$sandbox/brew.calls")" -eq 1 ] || fail "temurin@26 is installed once"
 
+# A fresh workspace installs with no repos yet, then installs the daemons' JDKs once the repos are cloned.
+fresh "temurin"; run install
+[ "$exit_code" -eq 0 ] || fail "installing before any repo is cloned: $output"
+mkdir -p "$sandbox/workspace/repo1/gradle" && printf 'toolchainVendor=ADOPTIUM\ntoolchainVersion=25\n' > "$sandbox/workspace/repo1/gradle/gradle-daemon-jvm.properties"
+run install-daemon-jdks
+[ "$exit_code" -eq 0 ] || fail "installing the daemon JDKs after cloning: $output"
+grep -qx 'install --cask temurin@25' "$sandbox/brew.calls" || fail "the daemon JDK is installed after cloning: $(cat "$sandbox/brew.calls")"
+workspace_script="$(dirname "$script")/workspace.sh"
+install_branch=$(sed -n '/^    install)$/,/^        ;;$/p' "$workspace_script")
+clone_line=$(printf '%s\n' "$install_branch" | grep -n 'git clone' | cut -d: -f1)
+daemon_line=$(printf '%s\n' "$install_branch" | grep -n 'ensure_workspace_requirements install-daemon-jdks' | cut -d: -f1)
+[ -n "$clone_line" ] && [ -n "$daemon_line" ] && [ "$daemon_line" -gt "$clone_line" ] || fail "the workspace install installs the daemon JDKs after cloning the repos"
+
 # A daemon asking for a JDK no cask provides fails, naming the file.
 fresh "temurin" "ORACLE|25"; run check
 [ "$exit_code" -ne 0 ] || fail "an unsupported vendor fails the check"
