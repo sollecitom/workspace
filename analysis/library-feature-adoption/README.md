@@ -83,6 +83,8 @@ Smaller items, each in its section:
 
 ## Change plan
 
+How the work runs (lead's decision, 29 December 2026, after the machine overloaded and the owner had to stop the terminal): one Gradle or Docker job at a time across all agents, run with `--max-workers=2`, beside at most one read-only agent. `fseventsd` was at 99% CPU from the build churn of many parallel worktree builds, amplified by the endpoint scanners.
+
 Status at 28 December 2026, 23:39 GMT: L (Flyway) and A have landed on local main (swissknife 1.0.99, then 1.0.100). Running: C (consumers adopt A), G1/B and H (build logic), G2 (library code), the Pulsar v5 design revision (owner's answers: chunking kept, per-partition order, the PIP-70 broker entry index), and the JDBC switch design. Pushing waits until these changes land (owner, 28 December 2026).
 
 | Change | Contents | Repo | Status |
