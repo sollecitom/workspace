@@ -145,7 +145,7 @@ Round 5:
     3. The connect-thread test moved to the trickling server, where the login timeout, not the response timeout, ends the attempt.
     4. `serverDefault` names the default definition.
     5. The migrator gets an audit row for its TCP connect, and owner’s-list item 12’s retry is scoped to the client.
-9. **Counts:** 17 accepted and 75 refused, with `readOnly` and `readOnlyMode` counted once. That was 76 refused before `sslNegotiation` moved to accepted.
+9. **Counts:** 18 accepted and 74 refused, with `readOnly` and `readOnlyMode` counted once. That was 76 refused before `sslNegotiation` moved to accepted.
 
 **Decisions this design takes:**
 
@@ -176,7 +176,7 @@ Round 5:
 5. \* `options` entries that are overridden, duplicated or have no effect at start-up are refused (section 2).
 6. \* Idle timeouts under 10 s and lifetimes under 30 s are refused, and R2DBC’s `maxLifeTime=PT0S` (evict at once) can’t be expressed.
 7. \* `connection.timeout` and `connection.response.timeout` must be whole seconds.
-8. \* The application name is set in code (from the service’s or migrator’s name), not configuration.
+8. The application name defaults to the service’s or migrator’s name, set in code; a URL `ApplicationName` overrides it, as R2DBC’s `applicationName` does today, so nothing configurable is lost (owner, 29 December 2026). R2DBC’s spelling is refused, naming `ApplicationName`.
 9. \* Propagation is narrowed to `REQUIRED`, and Spring’s transaction members without users are dropped (`isNewTransaction`, `isCompleted`, `isReadOnly`, the name).
 10. \* A cancelled statement that aborted the transaction on the server now dooms it in the client too, where today the client carries on and each later statement fails on the server.
 11. \* A joined `inTransaction` that asks for more than the outer transaction gives is refused; today it joins silently.
@@ -303,7 +303,7 @@ fun interface RowParser<out ROW> {
 
 ### Every pgjdbc option, classified
 
-pgjdbc 42.7.15 has 92 options: 17 accepted, 75 refused. The classification covers each exactly once, checked against `PGProperty.values()`, and a test fails on any name it doesn’t cover.
+pgjdbc 42.7.15 has 92 options: 18 accepted, 74 refused. The classification covers each exactly once, checked against `PGProperty.values()`, and a test fails on any name it doesn’t cover.
 
 What can override an option downstream, read in each library’s code:
 
@@ -311,7 +311,7 @@ What can override an option downstream, read in each library’s code:
 2. **HikariCP’s return reset** restores only what was changed through its proxy. The client changes autocommit only.
 3. **`connectionInitSql`** sets `statement_timeout` and `idle_in_transaction_session_timeout`.
 4. **The client and its wrapper** set:
-   1. `connectTimeout`, `socketTimeout`, `loginTimeout`, `ApplicationName`, `connectExecutor` and `logServerErrorDetail=false` on the data source;
+   1. `connectTimeout`, `socketTimeout`, `loginTimeout`, `connectExecutor` and `logServerErrorDetail=false` on the data source, and `ApplicationName` from code only when the URL doesn’t give one;
    2. the network timeout as each connection opens;
    3. `sslmode=disable` when neither `sslmode` nor `ssl` is given.
 
@@ -327,6 +327,7 @@ The accepted options, with the two refusals the reviewers asked to see first:
 | `sslmode` | TLS mode | No. The client’s `disable` applies only when neither `sslmode` nor `ssl` is given | One of `getChoices()`, exactly |
 | `ssl` | TLS shorthand: `true` means `verify-full` in both drivers | No. With no `sslmode`, `false` pins `disable`, where pgjdbc alone would choose `prefer`; with `sslmode` given, pgjdbc ignores `ssl` | `true` or `false` |
 | `sslNegotiation` | Postgres-style TLS negotiation, or direct TLS | No | One of `getChoices()` |
+| `ApplicationName` | The name operators see in `pg_stat_activity` and the server's logs | No: the client sets the service's name only when the URL gives none | Non-blank, at most 63 bytes (Postgres truncates beyond) |
 | `sslrootcert` | The certificate authorities trusted | No | A readable file |
 | `sslcert` | The client certificate | No | A readable file |
 | `sslkey` | The client key | No | A readable file |
@@ -350,10 +351,10 @@ The accepted options, with the two refusals the reviewers asked to see first:
 4. **No effect at start-up:** `transaction_isolation`, `transaction_read_only` and `transaction_deferrable`, which apply only inside a transaction (probed: `-c transaction_isolation=serializable` left transactions read committed). The refusal names their `default_transaction_*` forms, which are accepted and apply to every server-default transaction (probed).
 5. **`extra_float_digits`:** pgjdbc overrides it on servers before 12. On 12 and later it survives (probed), but a value of 0 or less makes floating-point text output lossy, and that’s the format the row API reads until pgjdbc switches a statement to binary. Refused on both counts.
 
-The 75 refused options, each group’s reason in the refusal (`readOnly` and `readOnlyMode`, in the table above, are counted here once, in group 1):
+The 74 refused options, each group’s reason in the refusal (`readOnly` and `readOnlyMode`, in the table above, are counted here once, in group 1):
 
-1. **Set by the client, or overridden downstream (21):**
-   1. `connectTimeout`, `socketTimeout`, `loginTimeout`, `connectExecutor`, `connectExecutorArg`, `ApplicationName`, `logServerErrorDetail`;
+1. **Set by the client, or overridden downstream (20):**
+   1. `connectTimeout`, `socketTimeout`, `loginTimeout`, `connectExecutor`, `connectExecutorArg`, `logServerErrorDetail`;
    2. `readOnly`, `readOnlyMode`, `defaultRowFetchSize`, `adaptiveFetch`, `adaptiveFetchMinimum`, `adaptiveFetchMaximum`, `queryTimeout`, `cancelSignalTimeout`;
    3. `autosave`, `cleanupSavepoints`, `preferQueryMode`, `reWriteBatchedInserts`, `reWriteBatchedInsertsSize`, `maxResultBuffer`.
 
@@ -440,7 +441,7 @@ R2DBC names are refused, naming the pgjdbc name or key that replaces them (the o
 | `ssl=true` alone | `verify-full` (read: r2dbc-postgresql `enableSsl()`) | `verify-full` | Kept |
 | Isolation of a default transaction | Plain `BEGIN`: the role’s or database’s default | Plain `BEGIN` (`Isolation.ServerDefault`) | Kept, pinned by a test with a role defaulting to serializable |
 | Server error messages | The server’s message field alone (read; pinned in section 8) | `SEVERITY: message`; Detail, Hint, Position and Where stay in `getServerErrorMessage()` | Kept: no row values from Detail in messages or logs |
-| Application name | `r2dbc-postgresql` | The service’s or migrator’s name | Owner’s list, item 8: operators see which service holds a session; set in code |
+| Application name | `r2dbc-postgresql`, or the URL’s `applicationName` | The URL’s `ApplicationName` when given, otherwise the service’s or migrator’s name | Strictly better: operators see which service holds a session by default, and the URL can still set it (owner, 29 December 2026) |
 | Session time zone | The JVM’s, unless the URL’s `timeZone` sets another | The JVM’s: pgjdbc always sends it | Owner’s list, item 4 |
 | Opening a connection beyond TCP connect | Unbounded | Silence bounded by `connection.response.timeout` (2 s); the whole opening by `connection.login.timeout` (15 s) | The login bound is strictly better, flagged; the response bound is a trade-off, owner’s list item 13 |
 | The migrator’s TCP connect | pgjdbc’s default 10 s: the migrator passes the URL to Flyway, and the `connection.timeout` key never reaches pgjdbc, and the URL form `connectTimeout=PT5S` breaks the connection | The configured `connection.timeout`, 5 s by default | Strictly better, flagged: the setting now does what it says |
