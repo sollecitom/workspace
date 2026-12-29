@@ -1,6 +1,6 @@
 # Switching the SQL stack to JDBC on virtual threads: implementation design
 
-> Last updated 29 December 2026, 05:54 GMT. Fifth revision, after the reviews of the fourth, for their confirmation before any code is written. It builds on the spike (/Users/msollecito/coding/workspace/analysis/jdbc-spike.md) and the owner’s approval: pgjdbc with HikariCP on virtual threads, plus a bounded read for small reads outside a transaction. It’s designed against current main: swissknife 3fab136 and element-service edfef00. Facts marked “probed” were checked against pgjdbc 42.7.15, HikariCP 7.1.0 and Postgres 19 on 29 December 2026; facts marked “read” come from the named library’s source.
+> Last updated 29 December 2026, 08:01 GMT. Fifth revision with the fixes confirming round 5; implementation starts with rollout change 4. It builds on the spike (/Users/msollecito/coding/workspace/analysis/jdbc-spike.md) and the owner’s approval: pgjdbc with HikariCP on virtual threads, plus a bounded read for small reads outside a transaction. It’s designed against current main: swissknife 3fab136 and element-service edfef00. Facts marked “probed” were checked against pgjdbc 42.7.15, HikariCP 7.1.0 and Postgres 19 on 29 December 2026; facts marked “read” come from the named library’s source.
 
 ## What changes, and what stays
 
@@ -21,18 +21,21 @@
 | Timeout | Key and default | What it bounds | How it’s applied |
 |---|---|---|---|
 | TCP connect | `connection.timeout`, `5s`, whole seconds | Every TCP connect of one attempt together. pgjdbc runs it as one budget from the attempt’s start, so time spent waiting on earlier hosts counts too (read: `remainingConnectTimeout` from one `startNanos`; probed below) | pgjdbc’s `connectTimeout` |
-| Silence while opening | `connection.response.timeout`, `2s`, whole seconds | Each read while a host’s connection opens: TLS, start-up, authentication. When it fires, pgjdbc tries the next host. It applies only until the connection is open | pgjdbc’s `socketTimeout`, replaced as the connection opens (row 4) |
+| Silence while opening | `connection.response.timeout`, `2s`, whole seconds | Each read while a host’s connection opens: TLS, start-up, authentication. When it fires, pgjdbc tries the next host. It applies only until the connection is open | pgjdbc’s `socketTimeout`, replaced as the connection opens (row 5) |
 | The whole opening | `connection.login.timeout`, `15s`, any duration | The whole opening of one connection: every host, TLS and authentication | pgjdbc’s `loginTimeout`, run on a virtual thread (`connectExecutor`). The data source is wrapped so HikariCP’s `setLoginTimeout` has no effect. It never derives from the acquire timeout, because a login serves the pool, not one caller |
+| HikariCP’s setup after opening | HikariCP’s `validationTimeout`, left at its `5s` default; the client only, since the migrator has no pool | Each read of HikariCP’s setup on a newly opened connection: the first connection’s checks (`isValid`, the default isolation) and `connectionInitSql`. It runs after the login timeout’s bound ends, on HikariCP’s creator thread. The same value bounds HikariCP’s `isValid` when lending a connection idle over 0.5 s | HikariCP sets it as the network timeout for its setup, then restores the captured value (row 5). The client leaves the default: these are a few round trips on a connection that has just answered, nothing today exposes a setting for them, and a setting would also change borrow-time validation (read: 7.1.0 resets values under 250 ms to 5 s, and doesn’t tie it to the connection timeout) |
 | Reads on an open connection | The client: `socket.timeout` (derived: the statement timeout plus 10 s). The migrator: none, as today | Each read once the connection is open | The data-source wrapper sets it as each connection opens, from its user’s choice. HikariCP captures that value from the first connection and restores it after its own validation and setup, and when a connection returns (probed: a 7 s value set at open survived validation, and a 4 s `pg_sleep` succeeded under a 2 s response timeout) |
 | Waiting for a connection | `pool.acquire.timeout`, `10s`, the client only | One caller’s wait. Never a login | HikariCP’s `connectionTimeout`, at least its 250 ms floor; below that, the client’s own deadline (rule 7 below) |
 
-**Cross-setting checks at start-up,** with n the number of hosts in the URL:
+**Cross-setting checks at start-up,** with n the number of hosts in the URL, and k the response timeouts a silent host can spend.
 
-1. **`connection.timeout` must exceed (n − 1) × `connection.response.timeout`.**
-   1. The connect budget runs from the attempt’s start, so each silent host spends up to one response timeout of it. Without this margin the last host’s TCP connect gets pgjdbc’s 1 ms floor, which fails on any real network.
+k is 2 when `sslmode` is `prefer` or `allow`, and 1 otherwise. Under those two modes pgjdbc tries a failed host a second time, in the other TLS mode, from the same start time and connect budget (read: `ConnectionFactoryImpl.openConnectionImpl`, `tryConnectWithoutSsl` and `tryConnectWithSsl`). `prefer` retries after a read timeout; `allow` retries after any I/O failure. The client’s pinned `disable` and the other modes give k = 1.
+
+1. **`connection.timeout` must exceed (n − 1) × k × `connection.response.timeout`.**
+   1. The connect budget runs from the attempt’s start, so each silent host spends up to k response timeouts of it. Without this margin the last host’s TCP connect gets pgjdbc’s 1 ms floor, which fails on any real network.
    2. Probed: a silent host (2 s response timeout), then a host dropping packets, then Postgres, under a 4 s budget, failed after 4.05 s. Postgres was never reached; per host it would have taken about 6 s.
-   3. With the defaults (5 s and 2 s) up to three hosts pass, the last keeping at least 1 s for its TCP connect. Single-host URLs always pass.
-2. **`connection.login.timeout` must exceed `connection.timeout` + n × `connection.response.timeout`.** It bounds the worst case before the last host’s own handshake. With the defaults that’s 7 s for one host and 11 s for three, against 15 s.
+   3. With the defaults (5 s and 2 s), up to three hosts pass when k = 1, the last keeping at least 1 s for its TCP connect. Two hosts pass under `prefer` or `allow`, the second keeping 1 s. Single-host URLs always pass.
+2. **`connection.login.timeout` must exceed `connection.timeout` + n × k × `connection.response.timeout`.** It bounds the worst case before the last host’s own handshake. With the defaults that’s 7 s for one host and 11 s for three when k = 1, and 13 s for two hosts under `prefer`, against 15 s.
 3. **`socket.timeout` must exceed `statement.timeout`** (the client).
 4. **`connection.timeout` and `connection.response.timeout` must be whole seconds,** since pgjdbc counts both in seconds. The login timeout is passed in milliseconds (pgjdbc parses fractional seconds), so it can be any duration.
 5. **There’s no check between the acquire timeout and the login timeout:** they bound different things, by design.
@@ -55,7 +58,8 @@
    1. TCP to host 1 succeeds at once, then it stays silent, and after 2 s the response timeout fires.
    2. Host 2 gets the remaining 3 s of the connect budget for its TCP connect, then opens.
    3. Total about 2 s, inside the 15 s login timeout and inside a caller’s 10 s acquire timeout.
-3. **A first host dropping packets.** TCP to host 1 uses the whole 5 s budget, and the attempt fails. pgjdbc then tries host 1 last for `hostRecheckSeconds` (10 s), and HikariCP’s creator tries again at once, reaching host 2. A caller waiting 10 s gets a connection after about 5 s. On the owner’s list, item 12.
+   4. Under `sslmode=prefer`, host 1’s TLS request goes unanswered for 2 s, and pgjdbc retries host 1 without TLS: another 2 s of silence. Host 2 then gets the remaining 1 s of the connect budget for its TCP connect, and opens. Total about 4 s, still inside both bounds. Check 1 is what keeps that last second.
+3. **A first host dropping packets.** TCP to host 1 uses the whole 5 s budget, and the attempt fails. In the client, pgjdbc then tries host 1 last for `hostRecheckSeconds` (10 s), and HikariCP’s creator tries again at once, reaching host 2, so a caller waiting 10 s gets a connection after about 5 s. The migrator doesn’t retry, as today, so its run fails. On the owner’s list, item 12.
 4. **A server that trickles.** It answers each read within 2 s but never finishes opening. The 15 s login timeout ends the attempt and interrupts the virtual connect thread, which closes its socket and frees HikariCP’s creator.
 5. **A caller with a 100 ms acquire timeout, and a 1.5 s login.**
    1. The caller fails at 100 ms, naming the pool’s state (rule 7). The login carries on in HikariCP’s creator, and the connection joins the pool for the next caller.
@@ -123,25 +127,31 @@ Round 4:
 Round 5:
 
 1. **The connection timeout model above** replaces every earlier timeout decision, after three rounds of review. The round-4 per-borrow raise is replaced by setting the network timeout as each connection opens. HikariCP restores whatever value it captured, so the client needs no per-borrow call.
-2. **Isolation has a server-default case, and `readWrite` uses it:** a plain `BEGIN` with no `SET TRANSACTION ISOLATION`, as Spring sends today. A role’s or database’s `default_transaction_isolation` then applies, where an explicit read committed would silently weaken it. Probed: for a role defaulting to serializable, a plain `BEGIN` runs serializable, and an explicit read committed runs read committed.
+2. **Isolation has a server-default case, and the default definition uses it,** named `TransactionDefinition.serverDefault` (round-5 fix 4, code-style rule 17), while `readWrite` names only an explicit `Access.ReadWrite`. It sends a plain `BEGIN` with no `SET TRANSACTION ISOLATION`, as Spring sends today. A role’s or database’s `default_transaction_isolation` then applies, where an explicit read committed would silently weaken it. Probed: for a role defaulting to serializable, a plain `BEGIN` runs serializable, and an explicit read committed runs read committed.
 3. **`logServerErrorDetail=false` is pinned,** so the server’s `Detail` line, which can carry row values, stays out of exception messages.
    1. pgjdbc’s message becomes `SEVERITY: message` (read: `getNonSensitiveErrorMessage`), dropping Detail, Hint, Position and Where; `getServerErrorMessage()` still has them.
    2. r2dbc-postgresql’s message today is the server’s message field alone (read: `ExceptionFactory`). Section 8 pins it.
 4. **`sslNegotiation` is accepted,** checked against `getChoices()`. R2DBC accepts it today and nothing overrides it.
 5. **Owner’s list additions:** `sslHostnameVerifier`; R2DBC’s `options` format; R2DBC’s query options `user`, `password` and `database`.
-6. **Unknown keys across declarers** (section 2): `SqlConnectionConfiguration.options()` checks unknown keys against its own set (SqlConnectionConfiguration.kt:51). So the connection module never calls it. It reads `sql-domain`‘s keys through a read that skips the check, and runs the check itself over the union. Tested under `UnknownKeys.Refuse`.
-7. **The generic Flyway module stays free of Postgres, by a build test:** it fails if `sql-migrator-flyway`‘s resolved compile or runtime classpath contains the `org.postgresql` group or any `sql-postgres-*` module. The architecture check can’t catch this, since both modules carry the same role.
+6. **Unknown keys across declarers** (section 2): `SqlConnectionConfiguration.options()` checks unknown keys against its own set (SqlConnectionConfiguration.kt:51). So the connection module never calls it. It reads `sql-domain`’s keys through a read that skips the check, and runs the check itself over the union. Tested under `UnknownKeys.Refuse`.
+7. **The generic Flyway module stays free of Postgres, by a build test:** it fails if `sql-migrator-flyway`’s resolved compile or runtime classpath contains the `org.postgresql` group or any `sql-postgres-*` module. The architecture check can’t catch this, since both modules carry the same role.
 8. **`options` wording:**
    1. `search_path` is refused as a duplicate of `currentSchema`, not as overridden.
    2. `extra_float_digits` is described accurately.
-   3. With `readWrite` on a plain `BEGIN`, the `default_transaction_*` entries survive and are accepted.
+   3. With `serverDefault` on a plain `BEGIN`, the `default_transaction_*` entries survive and are accepted.
+10. **Fixes confirming round 5:**
+    1. Checks 1 and 2 count k response timeouts per silent host: 2 under `sslmode=prefer` or `allow`, which retry a host in the other TLS mode within the same budget, and 1 otherwise.
+    2. HikariCP’s setup after opening has its own row in the model, bounded per read by its `validationTimeout`, left at 5 s.
+    3. The connect-thread test moved to the trickling server, where the login timeout, not the response timeout, ends the attempt.
+    4. `serverDefault` names the default definition.
+    5. The migrator gets an audit row for its TCP connect, and owner’s-list item 12’s retry is scoped to the client.
 9. **Counts:** 17 accepted and 75 refused, with `readOnly` and `readOnlyMode` counted once. That was 76 refused before `sslNegotiation` moved to accepted.
 
 **Decisions this design takes:**
 
 1. **Module names:** `sql-postgres-access` (package `sollecitom.libs.swissknife.sql.postgres.access`) and `sql-postgres-connection`. `client` is already a folder in `modules/nats`, and code-style rule 19 wants one folder name per thing.
 2. **The principle behind the slot, proposed for /Users/msollecito/coding/workspace/programming-principles/code-style.md:** a blocking call never returns a resource across a cancellable resume.
-3. **Check 1 of the timeout model,** connect timeout above (n − 1) response timeouts. Without it, failover past a silent host passes on a laptop, where a loopback connect fits in 1 ms, and fails across a network.
+3. **Check 1 of the timeout model,** connect timeout above (n − 1) × k response timeouts. Without it, failover past a silent host passes on a laptop, where a loopback connect fits in 1 ms, and fails across a network.
 4. **The response timeout’s default is 2 s, not round 4’s 5 s,** so that failover past a silent host works at the defaults with today’s 5 s connect timeout.
 5. **pgjdbc’s connect threads run on virtual threads.** pgjdbc opens each physical connection on a new platform thread whenever a login timeout is set (Driver.java:710-714, `DEFAULT_EXECUTOR`). Probed: three attempts against a silent host with the default executor left three platform threads blocked for good, and none with a virtual-thread executor. `sql-postgres-connection` ships a public `VirtualThreadConnectExecutor`, set as `connectExecutor`.
 6. **Element’s configuration names only the root.** `ServiceProperties.postgres` becomes `postgresConfigurationRoot = "postgres"`. The service starter builds `SqlAccessConfiguration` from it, and the migrator starter builds `PostgresConnectionConfiguration`, so the migrator image gets no HikariCP.
@@ -170,7 +180,7 @@ Round 5:
 9. \* Propagation is narrowed to `REQUIRED`, and Spring’s transaction members without users are dropped (`isNewTransaction`, `isCompleted`, `isReadOnly`, the name).
 10. \* A cancelled statement that aborted the transaction on the server now dooms it in the client too, where today the client carries on and each later statement fails on the server.
 11. \* A joined `inTransaction` that asks for more than the outer transaction gives is refused; today it joins silently.
-12. \* For a multi-host URL, `connection.timeout` is one TCP budget for the attempt, shared across hosts and spent by silent ones (pgjdbc). Check 1 refuses a configuration that can’t reach its last host. A host that drops packets fails the attempt, and the next attempt tries it last.
+12. \* For a multi-host URL, `connection.timeout` is one TCP budget for the attempt, shared across hosts and spent by silent ones (pgjdbc). Check 1 refuses a configuration that can’t reach its last host. A host that drops packets fails the attempt. In the client, the next attempt tries it last; the migrator doesn’t retry, as today.
 13. \* An opening read silent for over 2 s now fails that host’s attempt (the response timeout), where today opening waits.
 
 Nothing in the workspace sets any of the options in items 1 to 7, or uses more than one host. Element’s chart sets only `ssl=true&sslmode=require`, which still works.
@@ -198,7 +208,7 @@ interface SqlOperations {
 interface SqlClient : SqlOperations {
 
     /** Runs [action] in one transaction: committed when it returns; rolled back when it throws or is cancelled. A call inside another transaction of this client joins it, unless it asks for a higher isolation level or a write inside a read-only transaction. */
-    suspend fun <RESULT> inTransaction(definition: TransactionDefinition = TransactionDefinition.readWrite, action: suspend SqlTransaction.() -> RESULT): RESULT
+    suspend fun <RESULT> inTransaction(definition: TransactionDefinition = TransactionDefinition.serverDefault, action: suspend SqlTransaction.() -> RESULT): RESULT
 
     /** Runs [action] with one connection, in autocommit, for this client's calls inside it. Inside a transaction it joins it. A transaction inside it uses the held connection; while that transaction runs, calls from this scope fail with [ConnectionHeldByTransaction], and autocommit is restored when it ends. */
     suspend fun <RESULT> withConnection(action: suspend () -> RESULT): RESULT
@@ -252,7 +262,7 @@ fun interface RowParser<out ROW> {
 5. **`TransactionDefinition(isolation, access)`.**
    1. `isolation` is `Isolation.ServerDefault` or one of Postgres’s four levels.
    2. `access` is `Access.ServerDefault`, `Access.ReadWrite` or `Access.ReadOnly`.
-   3. Server-default parts send nothing: `readWrite` is both server defaults, a plain `BEGIN`, as Spring sends today. Explicit parts are sent with `SET TRANSACTION` at `BEGIN`.
+   3. Server-default parts send nothing: `serverDefault` is both server defaults, a plain `BEGIN`, as Spring sends today. `readWrite` is `ServerDefault` isolation with an explicit `Access.ReadWrite` (`SET TRANSACTION READ WRITE`). Explicit parts are sent with `SET TRANSACTION` at `BEGIN`.
    4. `snapshotRead` is `REPEATABLE_READ` and `ReadOnly`.
    5. For joining, the levels rank `READ_UNCOMMITTED` = `READ_COMMITTED` < `REPEATABLE_READ` < `SERIALIZABLE` (Postgres runs the first as the second), and `ReadOnly` asks for less than `ReadWrite`. A server-default outer part is resolved as in “Decisions this design takes”, item 7.
 6. **Failures callers see:**
@@ -433,6 +443,7 @@ R2DBC names are refused, naming the pgjdbc name or key that replaces them (the o
 | Application name | `r2dbc-postgresql` | The service’s or migrator’s name | Owner’s list, item 8: operators see which service holds a session; set in code |
 | Session time zone | The JVM’s, unless the URL’s `timeZone` sets another | The JVM’s: pgjdbc always sends it | Owner’s list, item 4 |
 | Opening a connection beyond TCP connect | Unbounded | Silence bounded by `connection.response.timeout` (2 s); the whole opening by `connection.login.timeout` (15 s) | The login bound is strictly better, flagged; the response bound is a trade-off, owner’s list item 13 |
+| The migrator’s TCP connect | pgjdbc’s default 10 s: the migrator passes the URL to Flyway, and the `connection.timeout` key never reaches pgjdbc, and the URL form `connectTimeout=PT5S` breaks the connection | The configured `connection.timeout`, 5 s by default | Strictly better, flagged: the setting now does what it says |
 | Reads on an open connection | Unbounded | The client: `socket.timeout`. The migrator: unbounded | The client’s is new and needed for cancellation; the migrator’s is kept |
 | Prepared-statement cache | Unlimited | 256 queries and 5 MiB per connection (pgjdbc’s) | Trade-off, flagged. It bounds memory under SQL that inlines values (`LIMIT n`), at the cost of re-preparing statements beyond the 256th |
 | Pool warm-up, idle eviction, lifetime | Up to `max(minimum idle, initial size)` whenever a borrower finds nothing idle; 30 min; none | The same rule (section 3, item 8) | Kept |
@@ -481,15 +492,14 @@ R2DBC names are refused, naming the pgjdbc name or key that replaces them (the o
 | Cancelled waiters don’t starve live callers | Pool of 2, both held; cancel 200 callers waiting to acquire; release one connection; a live caller gets it within 100 ms (probed: 16 ms) | Abandoned tasks keep what they get: the live caller times out |
 | The acquire failure names the pool’s state | On an exhausted pool, with acquire timeouts of 100 ms and of 500 ms: each fails with `ConnectionNotAcquired` within 50 ms of its timeout, naming total, active, idle and waiting | |
 | A slow login serves the pool | A 100 ms acquire timeout, and the server’s first bytes held 1.5 s (Toxiproxy latency): the first caller fails at about 100 ms; within 3 s the pool holds connections, and a later caller gets one at once. The data source’s login timeout is still 15 s after HikariCP starts | No wrapper: HikariCP’s 1 s login timeout, and no connection ever opens |
-| Failover past a silent host, at the defaults | Two hosts, the first silent (Toxiproxy `timeout` toxic), all timeouts at their defaults: a connection opens in about 2 s | No response timeout: the attempt fails at the login timeout |
-| The connect budget’s margin | A three-host URL with `connection.timeout=5s` and `connection.response.timeout=3s` is refused at start-up by check 1, naming both values. A loopback connect fits in pgjdbc’s 1 ms floor, so the failure the check prevents can’t be shown locally; the probe above shows it with a packet-dropping host | |
-| A trickling server | Toxiproxy `slicer` and latency toxics make opening outlast the login timeout without any read exceeding the response timeout: the attempt fails at the login timeout, and the pool opens connections once the toxics go | |
+| Failover past a silent host, at the defaults | Two hosts, the first silent (Toxiproxy `timeout` toxic), all timeouts at their defaults: a connection opens in about 2 s. The same with `sslmode=prefer`: it opens in about 4 s, 2 × the response timeout, as pgjdbc retries the silent host without TLS | No response timeout: the attempt fails at the login timeout |
+| The connect budget’s margin | A three-host URL with `connection.timeout=5s` and `connection.response.timeout=3s` is refused at start-up by check 1, naming both values, and so is a two-host URL with `sslmode=prefer` and `connection.response.timeout=3s` (k = 2). A loopback connect fits in pgjdbc’s 1 ms floor, so the failure the check prevents can’t be shown locally; the probe above shows it with a packet-dropping host | |
+| A trickling server, and connect threads | Toxiproxy `slicer` and latency toxics make opening outlast the login timeout without any read exceeding the response timeout: the attempt fails at the login timeout, and the pool opens connections once the toxics go. Afterwards no thread named `PostgreSQL JDBC driver connection thread` remains, and `DriverManager.getLoginTimeout()` stays 0. Only here does the login timeout end an attempt: against a silent host the response timeout always fires first (check 2) | Default connect executor: the platform thread stays blocked on the trickling socket |
 | Network timeout once open | Through the client, `pg_sleep(response timeout + 2 s)` succeeds and a statement outlasting `socket.timeout` fails. Through the migrator and through `startAndApplyMigrations`, a migration running `pg_sleep(response timeout + 2 s)` succeeds | Open connections left on the response timeout: both sleeps fail |
-| Connect threads | After a login timeout against a silent host, no thread named `PostgreSQL JDBC driver connection thread` remains, and `DriverManager.getLoginTimeout()` stays 0 | Default connect executor: the thread remains |
 | Cancellation during COMMIT | Toxiproxy delays the COMMIT; cancelling then still commits (or reports `CommitOutcomeUnknown` on a cut connection) and leaves no session | |
 | A failed transaction never reports committed | `runCatching` around a failing insert inside `inTransaction` fails with `TransactionFailed`, and no rows exist | Spike code: success with 0 rows |
 | Transactions belong to their client and object | Two clients: the second’s write commits even when the first’s transaction rolls back. A `SqlTransaction` used from another coroutine’s context still writes in its own transaction | Shared key: it rolls back |
-| Isolation | For a role whose `default_transaction_isolation` is serializable, `readWrite` runs serializable and an explicit `READ_COMMITTED` runs read committed (`SHOW transaction_isolation`) | `readWrite` as explicit read committed: the first check fails |
+| Isolation | For a role whose `default_transaction_isolation` is serializable, `serverDefault` runs serializable and an explicit `READ_COMMITTED` runs read committed (`SHOW transaction_isolation`) | `serverDefault` as explicit read committed: the first check fails |
 | Joined definitions | A read-only call inside a read-write transaction joins and reads its writes. A serializable call inside a read-committed one, and a read-write call inside a read-only one, are refused with `TransactionDefinitionConflict`. An explicit serializable call inside a server-default transaction joins for the serializable role, and is refused for a role defaulting to read committed | |
 | Cancellation reaches only its own statement | B runs `pg_sleep(2)` in a transaction, A queues on the same transaction, A is cancelled, and B completes | Registration before the mutex: B is cancelled |
 | Only an aborted transaction is doomed | `tx.stream(…).first()`, then a write and a commit that succeed. A cancel during a slow parser, after the statement finished, leaves the transaction to commit. A cancelled `pg_sleep(30)` dooms it: the next statement fails with `StatementCancelled`, and it rolls back | Doom on any cancellation: the first two commits fail |
@@ -508,7 +518,7 @@ R2DBC names are refused, naming the pgjdbc name or key that replaces them (the o
 | Unknown keys | Under `UnknownKeys.Refuse`, the migrator’s `resolve` accepts `connection.response.timeout` and refuses a misspelt key; the client accepts all three key sets; `SqlConnectionConfiguration.options()` still refuses keys outside its own set | Composer calling `options()`: the first check fails |
 | Pool warm-up | First use opens `pool.initial.size` connections within 2 s against the local container, and a caller during warm-up waits no more than one login. With a 10 s idle timeout the pool shrinks to 0 after HikariCP’s housekeeping (within 45 s), and the next acquisition warms it back to the initial size | No warm-up: one connection after first use |
 | URL options | Every `PGProperty` name classified. Each refused name refused with its group’s reason. Each accepted option with a bad value refused (`ssl=`, `ssl=yes`, `sslmode=required`, `sslNegotiation=tls`, `hostRecheckSeconds=x`, an unreadable `sslrootcert`). Each refused `options` entry refused naming its replacement, and R2DBC’s `options=a=b;c=d` refused showing `-c a=b -c c=d`. `sslMode=require` refused naming `sslmode`. `ssl=false` connects without TLS (`pg_stat_ssl`); `ssl=true&sslmode=require` connects with TLS. `currentSchema` reaches `search_path` through the pool. A two-host URL connects. Unknown names in one refusal with suggestions | Enforcement bypassed: the refused-name tests fail. A name dropped from the classification: the classification test fails |
-| Flyway | A bad option refuses start-up before Flyway runs; `connection.timeout` reaches the migrator’s data source; `startAndApplyMigrations` runs on a container’s resolved connection; a build test fails if `sql-migrator-flyway`‘s compile or runtime classpath holds `org.postgresql` or any `sql-postgres-*` module | A Postgres dependency added to the generic module: the build test fails |
+| Flyway | A bad option refuses start-up before Flyway runs; `connection.timeout` reaches the migrator’s data source; `startAndApplyMigrations` runs on a container’s resolved connection; a build test fails if `sql-migrator-flyway`’s compile or runtime classpath holds `org.postgresql` or any `sql-postgres-*` module | A Postgres dependency added to the generic module: the build test fails |
 | Parser | Differential against `Parser.parseJdbcSql`: nested comments, `$$…$$`, `$tag$…$tag$`, `E'…\'…'`, `a$b$c`, `arr[lo:hi]`, `arr[:x]`, `ARRAY[:a, :b]`, `::`, `?`; duplicate and mixed bindings refused | |
 | Values | Typed nulls into `jsonb`, `uuid` and `timestamptz`; `int4` as `Long`; `jsonb` as text; `Instant` both ways | |
 | Readiness and ported client tests | Today’s `PostgresClientAndCheckTests` and `PostgresReadinessCheckTests`, ported. Doubled acquire waits flip to exact; the customiser test becomes typed settings | |
@@ -534,7 +544,7 @@ R2DBC names are refused, naming the pgjdbc name or key that replaces them (the o
    2. `sql-domain` gains its read for composers and its key set.
    3. `FlywayDatabase.dataSource()`, `FlywayDatabase.postgres(connection)` and the migrator on them, with the generic module’s classpath test.
    4. `PostgresDockerContainer.resolvedConnection(…)`, and `startAndApplyMigrations` on it.
-   5. It reads `connection.timeout` through `sql-domain`‘s existing key, refusing values that aren’t whole seconds, so no key moves yet.
+   5. It reads `connection.timeout` through `sql-domain`’s existing key, refusing values that aren’t whole seconds, so no key moves yet.
    6. One reviewer.
 5. **swissknife: `sql-postgres-access`, and the R2DBC modules deleted, in one release.**
    1. The client and its settings, with `connection.timeout` moved into `PostgresConnectionConfiguration`.
