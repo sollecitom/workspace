@@ -52,8 +52,13 @@ review comments still point at the right rows.
 
 ## 2. The API
 
-Everything lives in `swissknife/modules/kotlin/extensions`, package `…kotlin.extensions.throwables`, beside
-`catchingFailures`. Its main source set is the build check's only exempt scope (section 6).
+Everything lives in a module of its own, `swissknife/modules/kotlin/failure-policy` (build name
+`kotlin-failure-policy`, package `sollecitom.libs.swissknife.kotlin.failure.policy`), which depends only on
+kotlinx-coroutines-core (lead's decision). J1 moves `catchingFailures` and its tests there from kotlin-extensions'
+`throwables` package; its one user, `Retries.kt`, changes its import. kotlin-extensions exposes the module through
+`api`, so its users need no new dependency line, and the loggers depend on the small module alone. That module's main
+source set is the build check's only exempt scope, and holds nothing but the policy (section 6). `Throwable.causes`
+stays in kotlin-extensions.
 
 ### Signatures
 
@@ -194,7 +199,7 @@ has a test of its own in section 7.
 
 | # | Site | Today | Becomes | | Why |
 |---|---|---|---|---|---|
-| 1 | swissknife kotlin/extensions `CatchingFailures.kt:14` | the policy | unchanged, in the exempt source set | K | |
+| 1 | swissknife kotlin/extensions `CatchingFailures.kt:14` | the policy | moved unchanged into `kotlin/failure-policy`, the exempt source set | K | |
 | 2 | swissknife core/domain `StandardLifecycleManager.kt:21` | catch `Throwable`, rethrow it with the steps' failures suppressed | `rethrowingAfter(cleanUp = { failure -> shutdown.failures.forEach { failure.addSuppressed(it.cause) } }) { shutdown.steps() }` | K | always rethrew the same instance |
 | 3 | swissknife security/scan `Retries.kt:44` | catch `Throwable`, release, rethrow | `rethrowingAfter(cleanUp = { release() }) { attempt() }` | K | same suppression and interrupt handling as `releaseAfter` |
 | 4 | tools package-migrator `StaticPackageMigration.kt:63` | catch `Exception`, roll back, rethrow | `rethrowingAfter(cleanUp = { restoreOriginals() }) { … }` | B | it now also rolls back on an `Error`, and a failing rollback is suppressed onto the original failure instead of replacing it (both decided by `rethrowingAfter`) |
@@ -278,7 +283,7 @@ amendments to the Pulsar design's fix round.
 |---|---|---|---|
 | F1 | `PulsarClientInternals.kt` wrapper around each call into Pulsar's internals (F §3.7 item 5.4, line 395; also line 185) | catches `ReflectiveOperationException`, `RuntimeException` and `LinkageError` into a sealed `Applied` / `Refused(cause)` | a typed catch of `ReflectiveOperationException` and `LinkageError`, then `catchingFailures { … }` for the rest, all mapped to `Refused`. **A named exception to rule 43 (lead's decision):** probing an optional API of a library is the one place a `LinkageError` is handled, because a field or class missing from the Pulsar build on the classpath is exactly the expected outcome being probed. The typed catch isn't a root type, so the check passes it; the design and the file's KDoc state the exception |
 | F2 | The same file's `brokerEntry` read (F line 533) | returns null on any failure, `LinkageError` included, logging once | the same shape as F1 |
-| F3 | The decode classifier around Pulsar's `value()` (F §3.3, `PulsarDecoding.decode`, table rows 1 to 18) | catches everything and classifies it, rows 10 (`StackOverflowError`) and 11 (any other `Error`, such as `OutOfMemoryError`) as **Retry** | `catchingFailures { message.value() }` (it runs on the consumer's own receive path), then the classifier over the returned failure. Under the policy, rows 10 and 11 become fatal: rethrown, reaching the processor's last resort, which halts. **This contradicts F's table; see section 11, item 1** |
+| F3 | The decode classifier around Pulsar's `value()` (F §3.3, `PulsarDecoding.decode`, table rows 1 to 18) | catches everything and classifies it, rows 10 (`StackOverflowError`) and 11 (any other `Error`, such as `OutOfMemoryError`) as **Retry** | `catchingFailures { message.value() }` (it runs on the consumer's own receive path), then the classifier over the returned failure. Rows 10 and 11 become fatal: rethrown, reaching the processor's last resort, which halts (lead's decision, section 11, item 1; passed to the Pulsar design's fix round) |
 | F4 | The decode retry inside `receive()` (F §3.3 item 3) | re-attempts a decode that must be retried, waiting by `DecodeRetry` | each attempt through F3; the wait is a suspension, so the loop stops on the caller's cancellation |
 | F5 | The subscribe retry (F §3.2 item 5) | retries a failed subscribe with capped backoff until stopped | each attempt through `suspendCatchingFailures`, so a fatal failure halts and a stop ends the loop |
 | F6 | The client and per-consumer readiness checks (F §3.9) | a producer on a missing tenant: `NotFoundException` passes, other failures fail, naming the cause | the typed catch of the expected `NotFoundException`, then `suspendCatchingFailures { … }.exceptionsOnly()` as rows 51 and 52 |
@@ -359,11 +364,11 @@ rule 8). gradle-plugins compiles the worker against `kotlin-compiler-embeddable`
 Kotlin version, and its unit tests have it as `testImplementation`. The canary's TestKit build applies the Kotlin
 plugin, so its `kotlinCompilerClasspath` supplies the lexer as in any real module.
 
-**Its one exemption** is the main source set of the module that holds the policy: kotlin-extensions declares it in its
-build script (`failurePolicy { holdsThePolicy() }`), and no other module may. It's a module-level declaration, never a
-package. The task fails if a module declares it and its main source set holds none of the refused forms, so the
-declaration can't go stale, and fails if two modules in one build declare it. The policy module's test source set is
-checked like any other. (Section 11, item 2, proposes narrowing this scope.)
+**Its one exemption** is exactly the main source set of `kotlin-failure-policy`, which holds the policy and nothing
+else. That module declares it in its build script (`failurePolicy { holdsThePolicy() }`), and no other module may.
+It's a module-level declaration, never a package. The task fails if a module declares it and its main source set holds
+none of the refused forms, so the declaration can't go stale, and fails if two modules in one build declare it. The
+policy module's test source set is checked like any other.
 
 **gradle-plugins' own sources.** gradle-plugins doesn't apply its own conventions, so a unit test runs the same rule
 over its main and test source directories, which the test task passes in from the build's source-set model (never a
@@ -485,7 +490,7 @@ Small single-purpose changes, each ending green with its own build. Heavy jobs g
 
 | Step | Change | Repo | Reviewers | Depends on |
 |---|---|---|---|---|
-| J1 | The policy family (section 2) with its tests and `@file:MustUseReturnValues`; its swissknife users rows 2, 3, 17 and 48 to 52; a short failure-policy section in swissknife's README | swissknife | **two** (published API, concurrency) | nothing |
+| J1 | The `kotlin-failure-policy` module, with `catchingFailures` and its tests moved into it and kotlin-extensions exposing it through `api`; the policy family (section 2) with its tests and `@file:MustUseReturnValues`; its swissknife users rows 2, 3, 17 and 48 to 52; a short failure-policy section in swissknife's README | swissknife | **two** (published API, concurrency) | nothing |
 | J1b | `Throwable.causes` keeps its seen set by identity, not equality, since equality runs the thrower's code | swissknife | one | J1 |
 | J2 | Both log formats read failures through the helpers; the escaping of section 5 for the message and the stack trace; `ProcessHalter`; the swissknife `.message` lines and `TrivyImageScanner.kt:209–210` | swissknife | one | J1 |
 | J3 | The blocking sweep without API change: rows 5 to 15, 25 to 40, 47, and `AvroSerializationUtils.kt:26` | swissknife | one, **plus a hostile-input review** of rows 5 to 12, 30 and 31 | J1 |
@@ -498,7 +503,7 @@ Small single-purpose changes, each ending green with its own build. Heavy jobs g
 | J7 | One change per repo: lattice row 19; modulith row 16; element rows 55 to 61; tools rows 4, 45 and 46 | four repos | one each | swissknife (and pillar) published |
 | J8 | Only if the owner answers yes to question 1: the test sweep, one change per repo (swissknife 152, pillar 16, element 12, lattice 8, modulith 3, examples 1), the compiler telling which sites need the coroutine form. Tests whose claim is that something escapes every catch (a fatal failure rethrown, a cancellation propagated) use assertk's `assertFailure { … }`: the one place an act sits inside an assertion, because capturing it with a catch would be the very thing under test | six repos | one each | J1 published |
 | J9 | `verifyFailurePolicy` and the return-value error level, with tests and canary; ARCHITECTURE.md's “What fails the build” | gradle-plugins | **two** (published convention API, and it decides every repo's build) | nothing: a repo meets the check only when it moves to the new version |
-| J10 | First the inventory again (section 3), each new site its own change; then every repo that uses the conventions (the seven here and acme-schema-catalogue) moves to the new gradle-plugins version, and kotlin-extensions declares the policy | eight repos | one | J9 published; J1 to J8; F's steps 6 to 9 and M's steps 4 and 5 landed |
+| J10 | First the inventory again (section 3), each new site its own change; then every repo that uses the conventions (the seven here and acme-schema-catalogue) moves to the new gradle-plugins version, and `kotlin-failure-policy` declares the policy | eight repos | one | J9 published; J1 to J8; F's steps 6 to 9 and M's steps 4 and 5 landed |
 
 Notes:
 
@@ -509,9 +514,9 @@ Notes:
 2. **Docs follow behaviour.** J1 adds swissknife's README section; J9 updates gradle-plugins' ARCHITECTURE.md;
    J5w the workspace's CONTEXT.md. Principle-doc edits (build-and-checks rule 3's list; test-style rule 9 if question
    1 is yes; code-style rule 43's named exception for probing an optional API) are the owner's to confirm.
-3. **Weight.** logger-core and logger-json-formatter gain a dependency on kotlin-extensions, which adds
-   kotlinx-coroutines-reactive and kotlinx-datetime where they weren't already: every service has them through
-   core-domain; tools' package-migrator, which uses only the logger, gains them (section 11, item 2, would avoid this).
+3. **Weight.** logger-core and logger-json-formatter gain a dependency on `kotlin-failure-policy` only, whose one
+   dependency, kotlinx-coroutines-core, logger-core already carries through kotlinx-coroutines-slf4j. No module gains a
+   third-party jar.
 
 ## 9. Behaviour kept and changed
 
@@ -540,7 +545,9 @@ says.
 1. **Overlap with F and M (high, schedule).** Three changes touching the same files invites merge churn and a rebase
    that quietly brings back a hand-written catch. Mitigation: J1 first and small; target shapes for F's and M's own
    sites written down now; J10 re-runs the inventory and the check catches any regression mechanically.
-2. **F's decode table and the policy disagree on fatal failures (high, correctness).** Section 11, item 1.
+2. **F's decode table must change with J (medium, coordination).** Its rows 10 and 11 now halt (section 11, item 1);
+   until the Pulsar design's fix round lands, the two designs disagree, and F's implementation must follow the revised
+   table.
 3. **Change I's skip rule depends on what counts as “undecodable” (high, correctness).** Rows 30 and 31 keep today's
    pass-through of errors deliberately, so a serde's `TODO()` can't become a skipped message.
 4. **Stack overflows are fatal under the policy, on untrusted input (medium).** Rows 26 to 28, 41 and 42 to 44 caught
@@ -563,19 +570,14 @@ says.
 8. **Opportunity: the check is the workspace's first source rule,** the place the other machine-checkable code-style
    rules would plug into later.
 
-## 11. For the lead
+## 11. Decisions taken after the first round (lead, 29 December 2026)
 
-1. **F3: fatal failures while decoding.** F's table retries `StackOverflowError` (row 10, “a bigger stack decodes it”)
-   and any other `Error` (row 11, “more resources could decode it”). Under rule 43 both are fatal and must halt. I'd
-   suggest the policy's answer: retrying in place reuses the same thread's stack and the same heap, so it can never
-   succeed, and a stuck consumer that halts is visible and restartable with more stack or heap, where one retrying for
-   ever only blocks its segment. If you'd rather keep F's retry, it becomes a second named exception to rule 43, with
-   its own reason, and the doc says so.
-2. **Proposed, not adopted in this round: the policy in a module of its own** (`swissknife/modules/kotlin/failure-policy`,
-   depending only on kotlinx-coroutines-core). The check's exemption would then be exactly the policy, rather than all
-   of kotlin-extensions' main source set, and the loggers would depend on that small module instead of on
-   kotlin-extensions. Its cost is a package move for `catchingFailures`'s two existing users. I'd do it in J1 if you
-   agree.
+1. **Fatal failures while decoding halt.** F's table retried `StackOverflowError` (its row 10) and any other `Error`
+   (row 11). Both are fatal under rule 43: a retry in place reuses the same thread's stack and the same heap, so it can
+   never succeed, while a consumer that halts is visible and restarts with more stack or heap. F3 follows this, and the
+   lead has passed it to the Pulsar design's fix round. There is no second named exception to rule 43.
+2. **The policy has a module of its own,** `kotlin-failure-policy`, created in J1, and the check's exemption is exactly
+   its main source set (sections 2 and 6). The loggers depend on it alone (section 8, note 3).
 
 ## 12. The first review round, finding by finding
 
