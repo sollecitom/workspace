@@ -370,7 +370,7 @@ adoptable_image_reference() {
     local pinned="$3"
     local state_file="$PWD/$base_image_digests_file_name"
     local reference digest pushed now adoptable_until recorded
-    local candidate first_carried override chosen="" chosen_first_carried=-1
+    local candidate first_carried override chosen="" chosen_first_carried=-1 pinned_first_carried
 
     reference=$(resolve_image_reference "$repository" "$tag") || exit 1
     digest="${reference##*@}"
@@ -402,6 +402,16 @@ adoptable_image_reference() {
             echo "Holding back Java image ${repository}:${tag}@${candidate} until $(iso_time $(( first_carried + minimum_base_image_age_days * 24 * 60 * 60 ))) (first carried $(iso_time "$first_carried"); minimum release age ${minimum_base_image_age_days} days)" >&2
         fi
     done <<< "$recorded"
+
+    # Never move back: a digest Docker Hub first carried before the pinned one (an urgent fix pinned by an override that
+    # has since expired, say) is not chosen over it.
+    if [ "$pinned" = "${repository}:${tag}@${pinned##*@}" ]; then
+        pinned_first_carried=$(printf '%s\n' "$recorded" | awk -v digest="${pinned##*@}" '$1 == digest { print $2; exit }')
+        if [[ "$pinned_first_carried" =~ ^[0-9]+$ ]] && [ -n "$chosen" ] && [ "$chosen_first_carried" -lt "$pinned_first_carried" ]; then
+            echo "Keeping Java image ${pinned}: ${repository}:${tag}@${chosen} was first carried before it" >&2
+            chosen=""
+        fi
+    fi
 
     if [ -n "$chosen" ]; then
         printf '%s:%s@%s\n' "$repository" "$tag" "$chosen"

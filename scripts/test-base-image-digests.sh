@@ -53,6 +53,12 @@ printf 'image example/java:25-base %s 2000-01-01 urgent base-OS fix\n' "$young" 
 [ "$(adoptable_image_reference example/java 25-base "$pinned" 2>/dev/null)" = "$pinned" ] || fail "an expired override"
 rm "$release_age_overrides_file"
 
+# A pin an expired override allowed is kept while it is young, rather than moving back to an older digest.
+records "$old" "$(( now - 10 * day ))" "$young" "$(( now - 2 * day ))"
+printf 'image example/java:25-base %s 2000-01-01 urgent base-OS fix\n' "$young" > "$release_age_overrides_file"
+[ "$(adoptable_image_reference example/java 25-base "example/java:25-base@$young" 2>/dev/null)" = "example/java:25-base@$young" ] || fail "an expired override's young pin moves back"
+rm "$release_age_overrides_file"
+
 # A malformed record or override fails instead of deciding the pin.
 printf '25-base not-a-digest 1\n' > "$base_image_digests_file_name"
 if ( adoptable_image_reference example/java 25-base "$pinned" >/dev/null 2>&1 ); then fail "a malformed record"; fi
