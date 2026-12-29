@@ -71,6 +71,10 @@ Workflow invariants:
 - **In our libraries, an API with no caller in the workspace isn't dead code.** swissknife, pillar, lattice and
   gradle-plugins are libraries: keep a function that is useful even if nothing here calls it, fix it if it's flawed,
   and report the flaw. Delete only what is flawed beyond fixing or whose concept no longer exists.
+- **Tests capture a failure with `catchingFailures { … }`** (or `suspendCatchingFailures { … }` when the act
+  suspends), never `runCatching`, so a test's catch follows the same failure policy as main code. Where a test
+  claims that a fatal failure or a cancellation propagates, it uses assertk's `assertFailure { … }`: the one place
+  an act sits inside an assertion, because capturing it with a catch would be the very thing under test.
 
 ### Key Commands
 
