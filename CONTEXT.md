@@ -64,6 +64,10 @@ Workflow invariants:
   scratch Maven repository, or into `mavenLocal()` when the lead lands it, and verifies the artifacts and the
   recorded publication state. A green build doesn't show that publishing works: G1 passed every build and still
   refused every publish (fixed in gradle-plugins 1.0.64).
+- **A library's flaws get a safe default and one line of docs, not mechanisms.** When a third-party library behaves
+  badly (Pulsar losing chunked values when a segment moves, a driver option we'd rather not support), pick the
+  safe default, document the limit in one line, report it upstream if useful, and move on. Engineering effort goes
+  into our own guarantees, never into working around a library.
 
 ### Key Commands
 
