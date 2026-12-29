@@ -141,7 +141,9 @@ Choices, each with its reason:
 2. **In coroutine code, always the coroutine form, even around code that doesn't suspend.** The blocking form sets the
    interrupt flag again, which is right on a thread of one's own and wrong on a dispatcher's worker. Row 41 moves to
    the coroutine form for this reason, and so does F's decode site (F3). Rows 30 and 31 keep the blocking form on
-   purpose: they run inside Pulsar's blocking `Schema.decode`, on Pulsar's own threads, which is not coroutine code. The compiler can't hold this rule, so the check names it as a limit (section 6).
+   purpose: they run inside Pulsar's blocking `Schema.decode`, where the catch runs on the very thread that was
+   interrupted, with no suspension in between, so setting the flag again restores that thread's own state. (Which
+   thread that is doesn't matter: v4 decodes lazily, on whichever thread calls `getValue()`.) The compiler can't hold this rule, so the check names it as a limit (section 6).
 3. **When the caller is cancelled, the caller's cancellation wins, whatever the block threw** (fatal failures aside).
    Rethrowing only when the failure is itself a `CancellationException` would return an `IOException` from a socket
    the cancellation closed as an ordinary failure, to be logged, recorded or retried by a caller already cancelled.
@@ -475,8 +477,10 @@ failure whose `toString` throws is logged, naming its class (fails today: the lo
    that I/O error (today: null). `ResourceLoaderTest`: `resolveOrNull` of a missing resource is null.
 8. `PositionTests` in lattice framework/core (row 19): an implementation written in the test whose overridden
    `distanceTo` throws `IllegalStateException` for related positions makes `distanceToOrNull` throw it (today: null).
-9. `WorkspaceLicenseAuditTests` (row 46): a POM fetch from a loopback server that never answers, its thread then
-   interrupted, ends the audit with the interruption instead of trying the next repository, and leaves no cache file
+9. `WorkspaceLicenseAuditTests` (row 46): a POM fetch from a loopback server that sends the response headers and part
+   of the body, then stalls, its thread then interrupted (the partial body makes `BodyHandlers.ofFile` create the file,
+   so the cleanup has something to delete; a server that never answers would leave no file and the assertion would
+   pass without the cleanup), ends the audit with the interruption instead of trying the next repository, and leaves no cache file
    at the POM's path (fails today on the first claim; the second pins the cleanup `rethrowingAfter` keeps).
 
 **Pins that pass today** (they hold a bound risk 4 relies on, so they can't fail on today's code):
