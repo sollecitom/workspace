@@ -12,7 +12,7 @@ Bootstrap requirements:
 Workspace-managed requirements, installed or upgraded by `just install-workspace` and `just update-workspace` (every other workspace flow only checks that they are present):
 
 1. `jq`
-2. Temurin JDK via Homebrew
+2. Temurin JDK via Homebrew, and the Temurin cask of each JDK a repo's Gradle daemon asks for in `gradle/gradle-daemon-jvm.properties`
 3. `git`
 4. `curl`
 5. Docker with `buildx`
@@ -22,6 +22,7 @@ Notes:
 - Workspace install/update uses targeted Homebrew operations only. It does not run a general Homebrew upgrade.
 - `just`, `jq` and the `temurin` cask are installed if missing, and upgraded if already present, with `HOMEBREW_NO_AUTO_UPDATE=1`.
 - Daily flows (`build-workspace`, `pull-workspace`, standalone `license-audit`) never upgrade machine software.
+- Gradle never downloads a JDK itself: it checks no checksum when it does, so every repo sets `org.gradle.java.installations.auto-download=false`, and the daemons' JDKs come from Homebrew casks, whose downloads Homebrew checks against each cask's SHA-256. A flow on a machine missing one stops at the requirements check, naming the cask.
 - To skip a Homebrew version for a while (for example, a new JDK major that breaks the build), add a hold to `policy/version-holds.txt`: `brew temurin 27 2026-11-15 Gradle 9.8 fails on JDK 27`. The version is a prefix (`27` matches `27.0.1` and `27,35`). Until the date, upgrades to a matching version are skipped with a message. After it, the upgrade runs and the expired hold is reported so it can be removed. Malformed lines fail the run.
 - `just` is still a bootstrap prerequisite because you need it to run the workspace commands in the first place.
 
@@ -66,7 +67,7 @@ The maintenance pass. Everything `build-workspace` does, plus:
 - runs compact license audits for each repo
 - runs each repo's cleanup policy at the end
 
-The update summary groups each project’s own version and its `sollecitom-*` or `sollecitom.*` dependencies under **Internal projects**. **Other updates** includes third-party dependencies, Gradle, container images and scan notes. Each section preserves workspace order and lists only the repositories with matching entries. Repositories without changes appear once under **Unchanged**.
+The update summary groups each project’s own version and its `sollecitom-*` or `sollecitom.*` dependencies under **Internal projects**. **Other updates** includes third-party dependencies, Gradle, container images and scan notes. **Held back** lists every release the minimum release age kept out, each with when it becomes adoptable; every update step reports one in a line starting with “Holding back”. Each section preserves workspace order and lists only the repositories with matching entries. Repositories without changes appear once under **Unchanged**.
 
 ### Forcing A Clean Rebuild
 

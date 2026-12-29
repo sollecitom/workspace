@@ -5,7 +5,8 @@ mode="${1:-install}"
 export HOMEBREW_NO_AUTO_UPDATE=1
 export HOMEBREW_NO_INSTALL_CLEANUP=1
 export HOMEBREW_NO_ENV_HINTS=1
-holds_file="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)/policy/version-holds.txt"
+workspace_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+holds_file="$workspace_root/policy/version-holds.txt"
 
 require_command() {
     local command_name="$1"
@@ -99,6 +100,47 @@ ensure_temurin() {
     /usr/libexec/java_home -V 2>&1
 }
 
+# The Homebrew cask of each JDK a repo's Gradle daemon asks for, once each. Homebrew checks a cask's download against the
+# cask's SHA-256 before installing it, while Gradle checks nothing when it downloads a daemon JDK, so every repo turns
+# Gradle's download off and the workspace installs these instead.
+daemon_jdk_casks() {
+    local properties vendor version
+
+    for properties in "$workspace_root"/*/gradle/gradle-daemon-jvm.properties; do
+        [ -f "$properties" ] || continue
+        vendor=$(sed -n 's/^toolchainVendor=//p' "$properties")
+        version=$(sed -n 's/^toolchainVersion=//p' "$properties")
+        if [ "$vendor" != ADOPTIUM ] || ! [[ "$version" =~ ^[0-9]+$ ]]; then
+            echo "$properties asks for a daemon JDK the workspace can't install: vendor '$vendor', version '$version' (expected ADOPTIUM and a major version)" >&2
+            exit 1
+        fi
+        echo "temurin@$version"
+    done | sort -u
+}
+
+ensure_daemon_jdks() {
+    local casks cask
+
+    casks=$(daemon_jdk_casks)
+    echo "Ensuring the Gradle daemons' JDKs are installed via Homebrew..."
+    for cask in $casks; do
+        brew_cask "$cask"
+    done
+}
+
+verify_daemon_jdks() {
+    local casks installed cask
+
+    casks=$(daemon_jdk_casks)
+    installed=$(brew list --cask -1)
+    for cask in $casks; do
+        if ! printf '%s\n' "$installed" | grep -Fxq "$cask"; then
+            echo "Missing the Gradle daemon's JDK, Homebrew cask $cask. Run: just ensure-workspace-requirements" >&2
+            exit 1
+        fi
+    done
+}
+
 verify_runtime_requirements() {
     require_command bash "Bash"
     require_command git "Git"
@@ -117,13 +159,16 @@ case "$mode" in
     install|update)
         ensure_workspace_cli_tools
         ensure_temurin
+        ensure_daemon_jdks
         verify_runtime_requirements
         ;;
     update-java)
         ensure_temurin
+        ensure_daemon_jdks
         ;;
     check)
         verify_runtime_requirements
+        verify_daemon_jdks
         require_command just "Just"
         require_command jq "jq"
         ;;

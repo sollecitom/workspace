@@ -54,7 +54,7 @@ Workflow invariants:
 - **`just`** for task automation — all recipes use kebab-case
 - Machine prerequisites are upgraded only by `install-workspace` / `update-workspace` (or `just ensure-workspace-requirements`); every other flow runs the `check` mode of `scripts/ensure-workspace-requirements.sh`. Homebrew versions can be skipped until a date via `policy/version-holds.txt` (format documented in the file and in README.md).
 - Workspace prerequisites are managed centrally from the root workspace scripts:
-  - `just`, `jq`, Temurin via Homebrew
+  - `just`, `jq`, Temurin via Homebrew, plus the Temurin cask of each Gradle daemon JDK (Gradle's own JDK download, which checks no checksum, is off in every repo)
   - `git`, `curl`, Docker with `buildx`
 
 ### Workspace rules
@@ -153,7 +153,7 @@ Every setting a service reads while it runs is typed, durations carry their unit
 Docker images built by Jib are scanned for vulnerabilities using Trivy (via Testcontainers). The `securityScan` task runs after `jibDockerBuild` in element-service-example and modulith-example.
 
 - Trivy version and container image versions are managed in `swissknife/container-versions.properties`
-- Update with `just update-container-versions` in swissknife, which adopts a tag only once Docker Hub has carried it for seven days
+- Update with `just update-container-versions` in swissknife, which adopts a tag only once Docker Hub has carried it for seven days. Every image there is pinned by digest beside its version in the module that runs it; a digest Docker Hub pushes again for the same tag is pinned once it is seven days old, and the current pin stays until then
 - Each image verification scans a fresh read-only Docker export and checks its ID against the Jib build. The default Trivy image is digest-pinned in Swissknife. Each accepted CVE in `.trivyignore` needs a reason. Cleanup requires current reports from every scan project in the service repository.
 - The service recipes use digest-pinned Temurin JRE images on UBI 10 Minimal. The `jre-ubi10-minimal` variant avoids the vulnerable Pebble binary in the December 2026 Ubuntu images. Each service repo's `base-image-digests.txt` records every digest seen for its tag, with when Docker Hub first carried it; the update pins the newest digest carried for at least seven days, or one that an unexpired line in `policy/release-age-overrides.txt` allows, and keeps the current pin when none qualifies. The runner restores the original pin if an update or both build attempts fail.
 - Repo-local container image updates can contribute extra per-repo summary lines through the workspace event-file contract; today only `swissknife` uses that path
