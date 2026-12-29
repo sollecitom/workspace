@@ -1,5 +1,6 @@
 // Applies the CycloneDX Gradle plugin to a repo's build, twice, for two different questions. Both work with the configuration
-// cache and stay up to date while the dependency graphs they read are unchanged.
+// cache, stay up to date while the dependency graphs they read are unchanged, and fail when a dependency doesn't resolve,
+// so nothing goes unlisted.
 //   cyclonedxBom: the SBOM of what ships, from each project's runtime and compile classpaths (cyclonedxDirectBom), written
 //     to build/reports/sbom/cyclonedx.json at the root and build/reports/sbom/direct-cyclonedx.json in each project.
 //   licenseAuditBom: everything the licence audit checks, adding the test, container-based service test and security scan
@@ -46,11 +47,13 @@ rootProject {
     allprojects {
         tasks.named("cyclonedxDirectBom", org.cyclonedx.gradle.CyclonedxDirectTask) {
             includeConfigs.set(shippedConfigurations)
+            failOnUnresolvedDependencies.set(true)
             jsonOutput.set(layout.buildDirectory.file("reports/sbom/direct-cyclonedx.json"))
             xmlOutput.set(layout.buildDirectory.file("reports/sbom/direct-cyclonedx.xml"))
         }
         tasks.named("licenseAuditDirectBom", org.cyclonedx.gradle.CyclonedxDirectTask) {
             includeConfigs.set(auditedConfigurations)
+            failOnUnresolvedDependencies.set(true)
         }
     }
 }
