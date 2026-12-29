@@ -57,6 +57,14 @@ Workflow invariants:
   - `just`, `jq`, Temurin via Homebrew
   - `git`, `curl`, Docker with `buildx`
 
+### Workspace rules
+
+- **A change that touches publishing runs a real publish in its final check.** Publishing covers the publication
+  gate, version derivation, the maven-publish conventions and the publish scripts. The check publishes for real into a
+  scratch Maven repository, or into `mavenLocal()` when the lead lands it, and verifies the artifacts and the
+  recorded publication state. A green build doesn't show that publishing works: G1 passed every build and still
+  refused every publish (fixed in gradle-plugins 1.0.64).
+
 ### Key Commands
 
 | Command | Description |
