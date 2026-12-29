@@ -153,14 +153,12 @@ Behavior:
 
 How the dependency list is produced, and when it is regenerated:
 
-- `scripts/cyclonedx-init.gradle` adds two tasks to each repo's build. `licenseDependencySnapshot` runs per project and writes `build/reports/license-audit/direct-dependency-snapshot.json`. `aggregateLicenseDependencySnapshot` runs on the root and merges those files into `build/reports/license-audit/dependency-snapshot.json`, which is what the audit reads. `cyclonedxDirectBom` / `cyclonedxBom` follow the same per-project → aggregate shape for `just generate-sbom`.
+- `scripts/cyclonedx-init.gradle` applies the CycloneDX Gradle plugin to each repo's build. `cyclonedxDirectBom` runs per project and writes `build/reports/cyclonedx-direct/bom.json`; `cyclonedxBom` runs on the root and merges them into `build/reports/cyclonedx/bom.json`, which `just generate-sbom` produces and the audit reads. The audit takes the jar components; the repo's own projects (a `project_path` qualifier) and components without a jar (platforms, multiplatform roots) are left out.
 - There are two layers of caching:
   1. The audit tool (`tools/modules/license-audit`) hashes every `build.gradle(.kts)`, `settings.gradle(.kts)`, `gradle.properties`, `libs.versions.toml` and `container-versions.properties` in the repo, and only invokes Gradle when that hash changes.
-  2. Gradle's own up-to-date checks then skip snapshot tasks whose declared inputs did not change, so unchanged projects are not re-resolved.
-- Each aggregate task declares the per-project files it merges as inputs. Without that, a dependency added in a subproject re-runs that subproject's snapshot while the aggregate stays `UP-TO-DATE`, and the audit silently misses the new dependency.
-- Known gap: a per-project task's inputs are its own build files plus the root ones, not the build files of the projects it depends on. If module A depends on module B and B's dependencies change, A's snapshot can list stale versions. The audit uses the union of all snapshots, and B's own snapshot is regenerated, so this shows up as extra old versions rather than unchecked ones. If it ever matters, declare the resolved classpaths themselves as inputs (`inputs.files(configurations.runtimeClasspath, …)`).
-- `FORCE_LICENSE_AUDIT=1 just license-audit` reruns the Gradle snapshots and parses available POMs again. It can reuse downloaded POM files. The resolver retains parsed decisions only for the duration of the current audit.
-- Snapshots cover standard compile and runtime classpaths for main, test, container service tests and security scans. Missing or malformed component lists fail the audit.
+  2. Gradle then reuses its configuration cache, and the plugin's tasks stay up to date while the resolved dependency graphs they declare as inputs are unchanged, so a change in a project's dependencies reruns every project that resolves it.
+- `FORCE_LICENSE_AUDIT=1 just license-audit` reruns the SBOM tasks and parses available POMs again. It can reuse downloaded POM files. The resolver retains parsed decisions only for the duration of the current audit.
+- SBOMs cover standard compile and runtime classpaths for main, test, container service tests and security scans. Missing or malformed component lists fail the audit.
 
 ### Check Requirements
 

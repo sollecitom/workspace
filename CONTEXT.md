@@ -145,12 +145,11 @@ Docker images built by Jib are scanned for vulnerabilities using Trivy (via Test
 
 ## License Audit
 
-`just license-audit` (and `license-audit-compact` in `update-workspace`) checks the external dependencies in the selected configurations against `policy/license-policy.yml`. The full mechanics, including both caching layers and the known per-project gap, are in README.md under *License Audit*. The rules that matter when changing it:
+`just license-audit` (and `license-audit-compact` in `update-workspace`) checks the external dependencies in the selected configurations against `policy/license-policy.yml`. The full mechanics, including both caching layers, are in README.md under *License Audit*. The rules that matter when changing it:
 
-- The dependency list comes from `scripts/cyclonedx-init.gradle`: per-project `licenseDependencySnapshot` tasks merged by a root `aggregateLicenseDependencySnapshot` (and `cyclonedxDirectBom` → `cyclonedxBom` for SBOMs).
-- Caching is two-layered. The audit tool fingerprints the repo's build files before invoking Gradle, then Gradle's up-to-date checks skip unchanged snapshot tasks.
-- Invariant: **any task that reads another task's output must declare that output as an input.** The aggregates once declared only root build files, so a subproject dependency change left the aggregate `UP-TO-DATE` and the audit silently skipped the new dependency.
-- Force a re-check with `FORCE_LICENSE_AUDIT=1 just license-audit`, or delete the repo's `build/reports/license-audit/` to bypass both layers.
+- The dependency list is the repo's CycloneDX SBOM: `scripts/cyclonedx-init.gradle` applies the CycloneDX Gradle plugin, whose per-project `cyclonedxDirectBom` tasks feed the root `cyclonedxBom`, written to `build/reports/cyclonedx/bom.json`. The audit takes its jar components, leaving out the repo's own projects.
+- Caching is two-layered. The audit tool fingerprints the repo's build files before invoking Gradle, then Gradle's configuration cache and the plugin's up-to-date checks, which track each resolved graph, skip what is unchanged.
+- Force a re-check with `FORCE_LICENSE_AUDIT=1 just license-audit`, or delete the repo's `build/reports/license-audit/` to bypass the audit's own layer.
 
 ## Architecture Patterns
 

@@ -15,10 +15,13 @@ if [ -z "$max_workers" ]; then
     esac
 fi
 
-exec ./gradlew \
+extra=()
+if [ "${FORCE_LICENSE_AUDIT:-}" = 1 ]; then extra+=(--rerun-tasks); fi
+
+# Writes the repo's aggregate SBOM to build/reports/cyclonedx/bom.json, which the licence audit reads.
+exec ./gradlew ${extra[@]+"${extra[@]}"} \
     --quiet \
     --warning-mode none \
-    --no-configuration-cache \
     --no-parallel \
     --max-workers="$max_workers" \
     -Dkotlin.compiler.execution.strategy=in-process \
