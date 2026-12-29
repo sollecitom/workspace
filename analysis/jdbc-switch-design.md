@@ -460,6 +460,7 @@ R2DBC names are refused, naming the pgjdbc name or key that replaces them (the o
 | A joined transaction with a different definition | Joins silently | Joins unless it asks for more; refused if it does | Owner’s list, item 11 |
 | A cancelled statement that aborted the transaction | The client carries on; each later statement fails on the server | Rollback-only at once; later statements fail | Owner’s list, item 10. It matches what the server has already done |
 | A cancel that lands after its statement finished | The transaction continues | The same | Kept |
+| A commit after a statement failed on the server | Fails: Spring’s `PessimisticLockingFailureException`, “The database returned ROLLBACK” | Fails with `TransactionFailed` | Kept (settled by change 4’s experiment) |
 | Explicit nested `setRollbackOnly()` | Ignored; rows commit | Whole transaction rolls back, commit fails | Strictly better, flagged (decision 5) |
 | Nested exception caught by the outer call | Inner writes commit | The same | Kept, pinned by a test |
 | A commit failing with an I/O error | A data-access error | `CommitOutcomeUnknown`, saying it may have committed | Strictly better |
@@ -587,7 +588,7 @@ R2DBC names are refused, naming the pgjdbc name or key that replaces them (the o
 ## 8. Settled by scratch experiments on today’s stack, inside change 4
 
 1. Typed nulls into `jsonb`, `uuid` and `timestamptz`.
-2. A commit after a failed statement failing.
+2. A commit after a failed statement failing: settled in change 4, today’s stack already fails it (audit table).
 3. What today’s R2DBC exception message contains for a unique violation: the server’s message field alone, as `ExceptionFactory` reads, with no Detail line.
 
 Pool warm-up and what `ssl=true` selects were settled by reading Reactor Pool’s and r2dbc-postgresql’s source. Measurements on small machines and with TLS remain open from the spike.
