@@ -88,7 +88,7 @@ How the work runs (lead's decision, 29 December 2026, after the machine overload
 ## Where things stand (29 December 2026, 10:54 GMT)
 
 1. **Landed on local main, nothing pushed:** L (Flyway, swissknife 1.0.99), A (1.0.100), 1.0.101 (Jackson CVEs, log redaction), C (pillar 1.0.68 and the services), G2 (swissknife 1.0.102, pillar 1.0.69), 1.0.103 (plain-log escaping), JDBC rollout steps 1 and 2. The owner pushes after review.
-2. **Running:** G1/B/H's final verification (11 repos; consumers move to swissknife 1.0.103 and pillar 1.0.69 in the same run). Then the lead lands all 11 together and publishes gradle-plugins 1.0.63.
+2. **G1/B/H landed** (29 December 2026, review confirmed after three rounds): gradle-plugins 1.0.63 published; swissknife, pillar, both services, examples, tools, lattice, acme-schema-catalogue and workspace on the tested heads, with the consumers on swissknife 1.0.103 and pillar 1.0.69. Every SBOM matches the old snapshot (1,447 audit and 1,218 shipped coordinates), the licence audit is clean. Pillar main carries build-only changes not yet published; they ship with the next pillar release. facts stays on branch `library-adoption-g1` (its main doesn't build: gradle-plugins 1.0.43 is gone from Maven Local).
 3. **Ready to land after G1:** swissknife 1.0.104, OpenAPI 3.x only (branch `validator-openapi-3-only`), waiting for its full build.
 4. **Designed, not started (next session):**
    1. JDBC switch (M): design confirmed by both reviewers (../jdbc-switch-design.md); steps 3 (gradle-plugins role rules), 4 (`sql-postgres-connection`), 5 (`sql-postgres-access`, R2DBC modules deleted, two reviewers) and 6 (element-service).
