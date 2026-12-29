@@ -133,6 +133,7 @@ Conventions are registered as proper Gradle plugins with IDs:
 |-----------|-------------|
 | `sollecitom.dependency-update-conventions` | Version catalog updates via littlerobots (PREFER_STABLE), adopting only releases their repository has published for at least `versionCatalog.minimumReleaseAge` (seven days by default); internal modules are exempt |
 | `sollecitom.minimum-dependency-version-conventions` | Enforce minimum versions for vulnerable dependencies |
+| `sollecitom.platform-alignment-conventions` | `check` fails when a module a platform (BOM) in a classpath manages resolves to another version |
 | `sollecitom.test-conventions` | JUnit 5, parallel execution, test reporting |
 | `sollecitom.aggregate-test-metrics-conventions` | Aggregate test metrics across subprojects |
 | `sollecitom.maven-publish-conventions` | Maven publication setup |
@@ -140,7 +141,7 @@ Conventions are registered as proper Gradle plugins with IDs:
 | `sollecitom.container-based-service-test-conventions` | Container-based service tests |
 | `sollecitom.security-scan-conventions` | Docker image vulnerability scanning via Trivy |
 | `sollecitom.kotlin-conventions` | Kotlin compiler options (JVM target, context parameters, progressive) |
-| `sollecitom.kotlin-library-conventions` | Composite: kotlin-jvm + java-library + idea + test + minimum-dependency-version + repositories + Java toolchain |
+| `sollecitom.kotlin-library-conventions` | Composite: kotlin-jvm + java-library + idea + test + minimum-dependency-version + platform-alignment + repositories + Java toolchain |
 
 Submodules choose a role-specific Kotlin convention. Each inherits the Kotlin library defaults. [Dependency boundaries](gradle-plugins/ARCHITECTURE.md) describes the role list, the automatic `verifyArchitecture` check and the optional `dependencyUsage` report.
 
