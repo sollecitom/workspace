@@ -1,35 +1,36 @@
 # Moving our Pulsar usage onto the v5 client and native scalable topics
 
-> Last updated 28 December 2026, 22:48 GMT. A design for approval; no repository has been changed. The repositories are personal templates: nothing is deployed and no data exists, so there is no migration, no old data and no deprecation cycle. Published APIs change, and every user in the workspace is updated in the same batch. “Probed” means run against `apachepulsar/pulsar:5.0.2` with the 5.0.2 v5 client. “Source” means read in Pulsar 5.0.2’s sources jars.
+> Last updated 29 December 2026, 00:10 GMT. A design for approval; no repository has been changed. The repositories are personal templates: nothing is deployed and no data exists, so there is no migration, no old data and no deprecation cycle. Published APIs change, and every user in the workspace is updated in the same batch. “Probed” means run against `apachepulsar/pulsar:5.0.2` with the 5.0.2 v5 client. “Source” means read in Pulsar 5.0.2’s sources jars.
 
 ## The proposal on one page
 
 **What we’d do.**
 
 1. Swissknife’s Pulsar modules are rebuilt on `pulsar-client-v5`, and every topic is a native scalable topic (`topic://…`). The v4 client API leaves production code entirely: the dependency split makes the compiler enforce that.
-2. Ordered processing uses the **Stream consumer**. Avro values are decoded with **the writer’s own schema** (`Schema.autoConsume()`) and resolved to our reader schema by our own code. That split separates corrupt data, which is skipped, from bugs in our code, which retry until fixed.
-3. Pillar, both services and the examples repository follow in one workspace batch.
+2. Ordered processing uses the **Stream consumer**, which keeps **each segment in full order, as each partition is today**, with extra instances standing by, on brokers that never share a segment by key (two broker settings). Avro values are decoded with **the writer’s own schema** (`Schema.autoConsume()`) and resolved to our reader schema by our own code. That split separates corrupt data, which is skipped, from bugs in our code, which retry until fixed.
+3. Nothing is deleted or changed unless it’s strictly better or the owner decided it (section 3.14): customisers, defaults, chunking, comparable IDs and the producer name stay as today.
+4. Pillar, both services and the examples repository follow in one workspace batch.
 
 **What the probes showed** (section 1):
 
 1. Ordered consumption, schema evolution and skipping exactly the undecodable messages all work on 5.0.2:
    1. truncated bytes, a bad varint, a union index out of range and a missing writer schema are each recognised;
    2. a transient schema-fetch failure, from a paused or a killed broker, is told apart from all of them, and the message decodes once the broker is back.
-2. Two v5 behaviours change what we promise:
-   1. **Order is per key, not per subscription**, because a segment is shared by key once consumers outnumber segments.
-   2. **Acknowledgement is cumulative, in receive order, and unconfirmed.**
-3. Pulsar’s own reader-schema route, `Schema.generic`, silently misreads a message whose writer schema is gone, so we don’t use it.
+2. **Per-segment order with standby consumers works** with `scalableTopicEntryBucketBudget=1` and `scalableTopicEntryBucketMaxPerSegment=1`: three consumers on one segment, one active, every message in order, and another takes over in order. Splits keep each segment in order. The budget alone isn’t enough once autoscaling rebuckets.
+3. **Chunking works** with a fixed 64 MB limit on both sides, and a chunked message’s ID is read correctly.
+4. **The broker-entry index works per segment**, restarting at 0 after a split or merge; v5 exposes it only through a private bridge.
+5. **Acknowledgement is cumulative, in receive order, and unconfirmed**, which changes what `acknowledge()` promises.
+6. Pulsar’s own reader-schema route, `Schema.generic`, silently misreads a message whose writer schema is gone, so we don’t use it.
 
 **How behaviour changes for callers** (for the release notes):
 
-1. A message that can’t be deserialised is skipped (acknowledged and logged), where today it halts the processor and the service crash-loops.
+1. A message that can’t be deserialised is skipped (acknowledged and logged), where today it halts the processor and the service crash-loops (owner decided).
 2. Every other failure retries in place, including a handled event type in an unsupported version, which halts today.
-3. Order is promised per key.
-4. `acknowledge()` is cumulative.
-5. Consumers start from the earliest message by default.
-6. A crashed consumer holds its segments for up to 60 seconds.
-7. Message IDs no longer sort.
-8. A value whose encoding exceeds 4 MB is refused, and chunking is off.
+3. `acknowledge()` is cumulative (forced by v5’s ordered consumer).
+4. A crashed consumer holds its segments for up to 60 seconds (forced by v5).
+5. A value whose encoding exceeds 64 MB is refused (owner decided).
+6. `SubscriptionType.Shared` becomes a shared consumer over v5’s Queue consumer, and the partition-assignment-aware consumer goes (forced by v5; decision 1).
+7. Received messages carry the broker-entry index and publish time when the broker stamps them.
 
 **What it costs.** Ten changes:
 
@@ -37,11 +38,11 @@
 2. One workspace batch: swissknife’s client swap, pillar and both services, built and verified together and published together.
 3. One change for the examples and docs.
 
-Breaking changes land in swissknife’s Pulsar modules and in `messaging-domain` (`Topic`, `Message.Id`, the producer failure, deletions). Every user is updated.
+Breaking changes land in swissknife’s Pulsar modules and in `messaging-domain` (`Topic`, the producer failure, the partition-assignment types). Every user is updated.
 
 **Decisions I’d ask of the owner** (section 4):
 
-1. Accept per-key order and allow keyless messages, documenting them as unordered. I recommend this over refusing them.
+1. Accept deleting the partition-assignment-aware consumer, which v5 can’t support. I recommend yes.
 2. Post the drafted upstream issue (section 9). I recommend yes.
 
 ---
@@ -58,7 +59,7 @@ The probes were throwaway Gradle projects using Testcontainers and our test util
 | 4 | Undecodable bytes on `autoConsume()` | **Probed.** Each throws Pulsar’s `SchemaSerializationException`, wrapping an Avro or I/O cause. Truncated bytes: ← `java.io.EOFException`. A bad varint: ← `org.apache.avro.InvalidNumberEncodingException`. A union index out of range: ← `org.apache.avro.AvroTypeException`. |
 | 5 | A transient schema-fetch failure on `autoConsume()` | **Probed** by pausing the broker during the first fetch. After about 10 seconds: `SchemaSerializationException` ← `PulsarClientException$TimeoutException`. Once resumed, the same message decoded. Pulsar’s client exception is itself an `IOException`, which is why the skip rule checks the whole chain. |
 | 6 | Corrupt bytes that are valid Avro | **Probed.** Five `0x7f` bytes decoded as `{a=-64, b=-64}` with no error. Avro has no checksum, so that limit stays. |
-| 7 | More Stream consumers than segments | **Probed.** With three consumers on one segment, all were active, each key went to one consumer, and per-key order held. Source: `SubscriptionCoordinator.computeAssignment` fans a segment out by entry bucket (Key_Shared STICKY) once consumers outnumber segments. |
+| 7 | More Stream consumers than segments, on the default bucket budget (4) | **Probed.** With three consumers on one segment, all were active, each key went to one consumer, and per-key order held. Source: `SubscriptionCoordinator.computeAssignment` fans a segment out by entry bucket (Key_Shared STICKY) once consumers outnumber segments. This is the per-key fallback (section 3.1). |
 | 8 | A missing `topic://` | **Probed.** With automatic creation off, producers and Stream consumers get `NotFoundException: Scalable topic not found`. With it on, both silently create the topic. |
 | 9 | `scalableTopicsEnabled` | Defaults to `true`, in standalone mode too. When it’s `false`, every v5 call gets a plain `PulsarClientException`, “Broker does not support scalable topics” (probed). There is no type for it (source). |
 | 10 | The client readiness signal | **Probed.** A producer on a missing tenant gets `NotFoundException` within 5 ms; a broker that’s down gives a connection error. |
@@ -67,6 +68,11 @@ The probes were throwaway Gradle projects using Testcontainers and our test util
 | 13 | Classpath | `pulsar-client-v5`’s pom puts the v5 API on the compile classpath and the v4 implementation on the runtime classpath only. The shaded artifact relocates Avro, so it can’t be used (source). |
 | 14 | A connection dropped during the first schema fetch on `autoConsume()` | **Probed** by killing the broker (connection refused). After 9 ms: `SchemaSerializationException` ← `PulsarClientException` ← `CompletionException` ← netty `AnnotatedConnectException` ← `java.net.ConnectException`. A client exception is in the chain, so it retries. Source shows another path with no client exception: a `ClosedChannelException` or an `SSLException` raised mid-handshake (`ClientCnx.completeConnect` and `completeAuthChallenge`) passes unchanged through `ConnectionPool` and `BinaryProtoLookupService.getSchema`. That’s why the skip rule allows only the decoder’s own exceptions, by exact class (section 3.3). |
 | 15 | What makes a Stream consumer’s subscribe fail with `ConsumerBusy` or `ConsumerAssignException`? | **Source plus probe.** Source: each segment a Stream consumer holds is an Exclusive subscription on the segment topic, or a Key_Shared STICKY range on a shared segment. A previous owner refuses a newcomer with `ConsumerBusy` while it holds the segment, and with `ConsumerAssignException` while its ranges overlap. `ScalableStreamConsumer.subscribeInitialWithRetry` and `reconcile` retry both until the operation timeout. A connected owner releases a segment only once its application has acknowledged everything it was handed (`ScalableStreamConsumer.drainAndClose`: “Deliberately unbounded … a stalled application stalls the release”), so a busy refusal lasts as long as the owner holds a message, however long that is. Also source: the coordinator treats a known name as a reconnect and moves the session to the newcomer (`SubscriptionCoordinator.registerConsumer`, `ConsumerSession.attach`). Probe: a second live consumer with the **same name** failed after 6,414 ms with `ConsumerBusyException`, “Exclusive consumer is already connected”, and the first went on receiving every message. The probe shows only that the second stays busy; the session move is read in source. |
+| 16 | One segment in full order, with consumers standing by | **Probed** with `scalableTopicEntryBucketBudget=1` and `scalableTopicEntryBucketMaxPerSegment=1`, autoscaling off: three consumers on a one-segment topic, 60 keyed and keyless messages interleaved. Exactly one consumer received all 60, in order; the others received nothing. Stopping it gracefully, another received the next 60, in order, nothing lost or doubled. With autoscaling on and the same two settings, the same: one active consumer, in order. |
+| 17 | The bucket budget alone, with autoscaling on | **Probed** with the budget at 1, the per-segment maximum at its default and autoscaling on: the controller rebucketed the segment as the three consumers joined (the layout shows the segment sealed and a successor), and all three received a share, each in order but not the whole. So both settings are needed while autoscaling is on. |
+| 18 | A split mid-stream, with both settings and autoscaling on | **Probed:** 30 messages, a split, 60 more, three consumers. The parent’s 30 went to one consumer, in order, before either child’s; each child went to one consumer, in order; the third consumer stayed idle; every key stayed in order. Keyless messages lost their relative order across the two children, as across partitions today. |
+| 19 | Chunking, with the client’s uncompressed limit at 64 MB | **Probed** with batching off, chunking on (5 MB chunks) and ZLIB. Values of 20, 64 and 70 MB that don’t compress arrived intact, in 5, 13 and 15 chunks: the consumer’s limit is per chunk times the chunk count, so it doesn’t bound a chunked value. A 100 MB value of zeros compressed into one chunk and was left undelivered (“Failed to decompress message, skipping it and leaving it unacknowledged”); after acknowledging the next message and reopening, it didn’t come back. With batching on, chunking doesn’t apply at all (`ProducerImpl:657`): every value above 5 MB was refused. A chunked message’s ID carries the last chunk at the top and the first in field 7. |
+| 20 | The broker-entry index on scalable topics | **Probed** with both PIP-70 interceptors and `exposingBrokerEntryMetadataToClientEnabled=true`, read through `V5Interop.v4Message`: segment 0 counted 0 to 5; after a split its children each counted from 0; after a merge the child counted from 0; a 3-chunk message advanced the index by 3. The broker publish time was present and differed from the producer’s. |
 | 16 | What Avro 1.12.2 throws for malformed data, fast reader on and off | **Probed** against the Avro 1.12.2 jar with Pulsar’s input stream. Both modes throw the same classes: `EOFException` (truncated input, a length or count past the end), `InvalidNumberEncodingException` (overlong varints), `AvroTypeException` (union and enum index out of range, rethrown by `GenericDatumReader:301` on the classic path), plain `AvroRuntimeException` (negative lengths, invalid block counts), `SystemLimitException` (10⁸ `null` items on a 512 MB heap, over its cap of 16,777,216), a raw `UnsupportedOperationException` from `SystemLimitException` (lengths and counts of 2³¹ or more), and a raw `StackOverflowError` (a recursive schema 2,000,000 levels deep). Invalid UTF-8 decodes with replacement characters. **No input produced an `IndexOutOfBoundsException` in either mode.** |
 
 ## 2. Where we use Pulsar today, and what each use becomes
@@ -81,20 +87,20 @@ Nothing in the workspace uses Pulsar transactions, readers, seeks, negative ackn
 | Pairing with readiness, shutdown | S/pulsar/utils/src/main/kotlin/sollecitom/libs/swissknife/pulsar/utils/PulsarClientAndCheck.kt:10 and :18 | Same shape on the v5 client. |
 | v4 helpers | S/pulsar/utils/src/main/kotlin/sollecitom/libs/swissknife/pulsar/utils/PulsarClientExtensions.kt:12-30 | Deleted. |
 | Admin helpers and schema registration | S/pulsar/utils/src/main/kotlin/sollecitom/libs/swissknife/pulsar/utils/PulsarAdminClientExtensions.kt:15-125, S/pulsar/utils/src/main/kotlin/sollecitom/libs/swissknife/pulsar/utils/PulsarMessagingAdminClientExtensions.kt:9-25, S/pulsar/utils/src/main/kotlin/sollecitom/libs/swissknife/pulsar/utils/PulsarIncompatibleSchemaChangeException.kt:6, S/pulsar/utils/src/main/kotlin/sollecitom/libs/swissknife/pulsar/utils/PublisherErrorCodes.kt:3-4 | Moved to the test-only `pulsar-test-utils`, on `pulsar-client-admin-original` (section 3.7). `createTopic(partitions)` becomes `createScalableTopic(initialSegments)`. |
-| Producer adapter and defaults | S/pulsar/messaging/adapter/src/main/kotlin/sollecitom/libs/swissknife/pulsar/messaging/adapter/PulsarMessageProducer.kt:17-39, S/pulsar/messaging/adapter/src/main/kotlin/sollecitom/libs/swissknife/pulsar/messaging/adapter/configuration/DefaultPulsarProducerCustomization.kt:7-14, S/pulsar/messaging/adapter/src/main/kotlin/sollecitom/libs/swissknife/pulsar/messaging/adapter/PulsarProducerExtensions.kt:10-16 | A v5 producer with its settings built in (batching and chunking off, ZLIB, Murmur3) and no options. It throws `MessagePublishingFailed` (section 3.10). |
-| Consumer adapter, Failover defaults, `startPaused`, ack receipts | S/pulsar/messaging/adapter/src/main/kotlin/sollecitom/libs/swissknife/pulsar/messaging/adapter/PulsarMessageConsumer.kt:15-40, S/pulsar/messaging/adapter/src/main/kotlin/sollecitom/libs/swissknife/pulsar/messaging/adapter/configuration/DefaultPulsarConsumerCustomization.kt:8-16, S/pulsar/messaging/adapter/src/main/kotlin/sollecitom/libs/swissknife/pulsar/messaging/adapter/PulsarClientExtensions.kt:7-11 | A Stream consumer per topic (section 3.2). |
+| Producer adapter and defaults | S/pulsar/messaging/adapter/src/main/kotlin/sollecitom/libs/swissknife/pulsar/messaging/adapter/PulsarMessageProducer.kt:17-39, S/pulsar/messaging/adapter/src/main/kotlin/sollecitom/libs/swissknife/pulsar/messaging/adapter/configuration/DefaultPulsarProducerCustomization.kt:7-14, S/pulsar/messaging/adapter/src/main/kotlin/sollecitom/libs/swissknife/pulsar/messaging/adapter/PulsarProducerExtensions.kt:10-16 | A v5 producer whose customiser and defaults carry over (section 3.10), refusing values above L. It throws `MessagePublishingFailed` (section 3.10). |
+| Consumer adapter, Failover defaults, `startPaused`, ack receipts | S/pulsar/messaging/adapter/src/main/kotlin/sollecitom/libs/swissknife/pulsar/messaging/adapter/PulsarMessageConsumer.kt:15-40, S/pulsar/messaging/adapter/src/main/kotlin/sollecitom/libs/swissknife/pulsar/messaging/adapter/configuration/DefaultPulsarConsumerCustomization.kt:8-16, S/pulsar/messaging/adapter/src/main/kotlin/sollecitom/libs/swissknife/pulsar/messaging/adapter/PulsarClientExtensions.kt:7-11 | A Stream consumer per topic (section 3.2), its customiser over the v5 builder (section 3.10). |
 | Received message | S/pulsar/messaging/adapter/src/main/kotlin/sollecitom/libs/swissknife/pulsar/messaging/adapter/protocol/PulsarReceivedMessage.kt:13-34 | The topic is the one subscribed to; acknowledgement is cumulative (section 3.1). |
-| Partition-assignment-aware consumer | S/pulsar/messaging/adapter/src/main/kotlin/sollecitom/libs/swissknife/pulsar/messaging/adapter/PulsarPartitionChangeAwareMessageConsumer.kt:15-56 | Deleted, with its domain types (section 3.11). |
+| Partition-assignment-aware consumer | S/pulsar/messaging/adapter/src/main/kotlin/sollecitom/libs/swissknife/pulsar/messaging/adapter/PulsarPartitionChangeAwareMessageConsumer.kt:15-56 | Deleted, with its domain types: v5 can’t observe assignment changes (sections 3.11 and 3.14). |
 | ID codec, `PulsarMessageId`, context properties | S/pulsar/messaging/adapter/src/main/kotlin/sollecitom/libs/swissknife/pulsar/messaging/adapter/protocol/MessageIdStringSerde.kt:13-21, S/pulsar/messaging/adapter/src/main/kotlin/sollecitom/libs/swissknife/pulsar/messaging/adapter/protocol/PulsarMessageId.kt:7-23, S/pulsar/messaging/adapter/src/main/kotlin/sollecitom/libs/swissknife/pulsar/messaging/adapter/protocol/MessageContextPropertiesSerde.kt:7-24 | Our own versioned codec (section 3.5). |
 | Avro schema decoding by writer version | S/pulsar/avro/serialization/src/main/kotlin/sollecitom/libs/swissknife/pulsar/avro/serialization/PulsarSchemas.kt:19-73 | A producer `Schema`, plus `autoConsume()` with our own resolution (section 3.4). |
 | JSON schema as `STRING` | S/pulsar/json/serialization/src/main/kotlin/sollecitom/libs/swissknife/pulsar/json/serialization/PulsarSchemas.kt:9-24 | A producer `Schema`; consumers read `Schema.string()` and parse it themselves. |
-| Avro and JSON factories | S/pulsar/avro/utils/src/main/kotlin/sollecitom/libs/swissknife/pulsar/avro/utils/AvroPulsarClientUtils.kt:19-25, S/pulsar/json/utils/src/main/kotlin/sollecitom/libs/swissknife/pulsar/json/utils/JsonPulsarClientUtils.kt:19-25 | The v5 client, with `PulsarStreamConsumerOptions` in place of builder customisers. |
+| Avro and JSON factories | S/pulsar/avro/utils/src/main/kotlin/sollecitom/libs/swissknife/pulsar/avro/utils/AvroPulsarClientUtils.kt:19-25, S/pulsar/json/utils/src/main/kotlin/sollecitom/libs/swissknife/pulsar/json/utils/JsonPulsarClientUtils.kt:19-25 | The v5 client, with customisers over the v5 builders and `PulsarStreamConsumerOptions` for the decode retry. |
 | Test utilities | S/pulsar/test/utils/src/main/kotlin/sollecitom/libs/swissknife/pulsar/test/utils/PulsarContainerExtensions.kt:16-46, S/pulsar/messaging/test/utils/src/main/kotlin/sollecitom/libs/swissknife/pulsar/messaing/test/utils/ (four files) | `client()` returns the v5 client. `admin()` and the admin helpers are exposed as `api`. The `messaing` package typo is fixed. |
 | `Topic`, `TenantAgnosticTopic`, their test factories | S/messaging/domain/src/main/kotlin/sollecitom/libs/swissknife/messaging/domain/topic/Topic.kt:6-104, S/messaging/domain/src/main/kotlin/sollecitom/libs/swissknife/messaging/domain/topic/TenantAgnosticTopic.kt:7-64, S/messaging/test/utils/src/main/kotlin/sollecitom/libs/swissknife/messaging/test/utils/topic/TopicTestFactory.kt:10-13, S/messaging/test/utils/src/main/kotlin/sollecitom/libs/swissknife/messaging/test/utils/message/MessagingTestSpecification.kt:55 | A topic kind replaces `persistent: Boolean` (section 3.6). |
-| `Message.Id` (topic, partition, `Comparable`); `ReceivedMessage` (`Comparable`, `producerName`) | S/messaging/domain/src/main/kotlin/sollecitom/libs/swissknife/messaging/domain/message/Message.kt:17-24, S/messaging/domain/src/main/kotlin/sollecitom/libs/swissknife/messaging/domain/message/ReceivedMessage.kt:23-32 | Section 3.11. |
-| pillar’s factories | P/messaging/pulsar/avro/src/main/kotlin/sollecitom/libs/pillar/messaging/pulsar/avro/AvroPulsarClientUtils.kt:14 and :16, P/messaging/pulsar/json/src/main/kotlin/sollecitom/libs/pillar/messaging/pulsar/json/JsonPulsarClientUtils.kt:14 and :16 | The v5 client and options. Their `customize = { this }` default, which gave Pulsar’s Latest and Exclusive, goes. |
+| `Message.Id` (topic, partition, `Comparable`); `ReceivedMessage` (`Comparable`, `producerName`) | S/messaging/domain/src/main/kotlin/sollecitom/libs/swissknife/messaging/domain/message/Message.kt:17-24, S/messaging/domain/src/main/kotlin/sollecitom/libs/swissknife/messaging/domain/message/ReceivedMessage.kt:23-32 | Kept (sections 3.5 and 3.11). |
+| pillar’s factories | P/messaging/pulsar/avro/src/main/kotlin/sollecitom/libs/pillar/messaging/pulsar/avro/AvroPulsarClientUtils.kt:14 and :16, P/messaging/pulsar/json/src/main/kotlin/sollecitom/libs/pillar/messaging/pulsar/json/JsonPulsarClientUtils.kt:14 and :16 | The v5 client, with customisers over the v5 builders; their `{ this }` default keeps Pulsar’s defaults, as today. |
 | pillar’s processor | P/messaging/implementation/src/main/kotlin/sollecitom/libs/pillar/messaging/implementation/event/processing/MessagingEventProcessor.kt:42-63 and :67-86, P/messaging/implementation/src/main/kotlin/sollecitom/libs/pillar/messaging/implementation/event/processing/UndecodableMessageException.kt:5 | It loses its halting decode path; everything that reaches it retries in place (section 3.3). |
-| Services | The client at M/service/starter/src/main/kotlin/sollecitom/services/modulith_example/service/starter/Service.kt:53 and E/service/starter/src/main/kotlin/sollecitom/services/example/service/starter/Service.kt:58; module factories (modulith: account-event-processor :22/:51, deposit-event-endpoint :21/:46, payment-command-endpoint :31/:75; element: compliance-plan-outputs-manager :36/:100, compliance-plans-viewer :33/:93, http-event-bridge :29/:65); connectors and publishers in M/shared/account/messaging/adapters and E/shared/compliance/plan/messaging/adapters; topic constants at M/shared/account/messaging/converter/src/main/kotlin/sollecitom/services/modulith_example/shared/account/messaing/converter/AccountEventTopicAndSerde.kt:11, E/shared/compliance/plan/messaging/converter/src/main/kotlin/sollecitom/services/example/shared/compliance_plan/messaging/converter/CompliancePlanTopicAndSerde.kt:11 and E/modules/http-event-bridge/adapters/driven/email-notifier/src/main/kotlin/sollecitom/services/example/modules/http_event_bridge/adapters/driven/email_notifier/pulsar/messaging/CompliancePlanTopicAndSerde.kt:10; test specifications at M/service/test/specification/src/main/kotlin/sollecitom/services/modulith_example/service/test/specification/ServiceTestSpecification.kt:23 and :36-39 and E/service/test/specification/src/main/kotlin/sollecitom/services/example/service/test/specification/ServiceTestSpecification.kt:51-60 | The v5 `PulsarClient` type; `topic://`; customiser parameters gone; consumers added to each service’s readiness set; initial segments in place of partitions. |
+| Services | The client at M/service/starter/src/main/kotlin/sollecitom/services/modulith_example/service/starter/Service.kt:53 and E/service/starter/src/main/kotlin/sollecitom/services/example/service/starter/Service.kt:58; module factories (modulith: account-event-processor :22/:51, deposit-event-endpoint :21/:46, payment-command-endpoint :31/:75; element: compliance-plan-outputs-manager :36/:100, compliance-plans-viewer :33/:93, http-event-bridge :29/:65); connectors and publishers in M/shared/account/messaging/adapters and E/shared/compliance/plan/messaging/adapters; topic constants at M/shared/account/messaging/converter/src/main/kotlin/sollecitom/services/modulith_example/shared/account/messaing/converter/AccountEventTopicAndSerde.kt:11, E/shared/compliance/plan/messaging/converter/src/main/kotlin/sollecitom/services/example/shared/compliance_plan/messaging/converter/CompliancePlanTopicAndSerde.kt:11 and E/modules/http-event-bridge/adapters/driven/email-notifier/src/main/kotlin/sollecitom/services/example/modules/http_event_bridge/adapters/driven/email_notifier/pulsar/messaging/CompliancePlanTopicAndSerde.kt:10; test specifications at M/service/test/specification/src/main/kotlin/sollecitom/services/modulith_example/service/test/specification/ServiceTestSpecification.kt:23 and :36-39 and E/service/test/specification/src/main/kotlin/sollecitom/services/example/service/test/specification/ServiceTestSpecification.kt:51-60 | The v5 `PulsarClient` type; `topic://`; customiser parameters typed on the v5 builders; consumers added to each service’s readiness set; initial segments in place of partitions. |
 | Catches the v4 `PulsarClientException` | E/modules/http-event-bridge/adapters/driven/email-notifier/src/main/kotlin/sollecitom/services/example/modules/http_event_bridge/adapters/driven/email_notifier/pulsar/PulsarCompliancePlanLifecycleNotifier.kt:9 and :28 | Catches `MessagePublishingFailed`. |
 | A hand-rolled “is Pulsar up” check | E/service/test/in-process/src/test/kotlin/sollecitom/services/example/service/test/in_process/LocalExampleServiceStarter.kt:28 and :72-78 | swissknife’s readiness check. |
 | Examples | /Users/msollecito/coding/workspace/examples/modules/pulsar/messaging/src/test/kotlin/sollecitom/examples/pulsar/messaging/PulsarMessagingTests.kt:46-47, :65-68 and :166 | Follow the swissknife API. |
@@ -104,24 +110,28 @@ Nothing in the workspace uses Pulsar transactions, readers, seeks, negative ackn
 ### 3.1 Consumer types and what we promise
 
 1. **Each use and its consumer type.**
-   1. pillar’s processor and every service consumer use a **Stream** consumer.
-   2. Queue (unordered work-sharing) and Checkpoint (replay with externally kept positions) have no user, and the adapter offers them only when one appears.
-2. **Order is per key.**
-   1. Segments go to consumers whole while consumers don’t outnumber segments. Beyond that, a segment is shared by entry bucket and every consumer is active (row 7).
-   2. Keyless messages spread across segments and buckets, so they have no order. Today’s partitioned topics already sent them round-robin across partitions, and every service keys its events today.
-   3. `MessageConsumer`’s and pillar’s docs say “ordered per key, at least once”. Decision 1 settles keyless messages.
+   1. pillar’s processor and every service consumer use a **Stream** consumer, the ordered one.
+   2. A **Queue** consumer, v5’s unordered work-sharing type, backs a shared consumer for callers that choose one, as today’s customiser lets them choose `SubscriptionType.Shared` (section 3.14). Checkpoint (replay with externally kept positions) has no user, and no capability today maps to it.
+2. **Order is per segment, as it is per partition today.** Today one consumer holds each partition (Failover) and gets it in full order, with other instances standing by. On v5 the same holds per segment when the broker never fans a segment out by key:
+   1. The broker’s `scalableTopicEntryBucketBudget` is 1, so a new segment has one entry bucket, and `scalableTopicEntryBucketMaxPerSegment` is 1, so the controller’s automatic rebucketing can’t add buckets later (`AutoScalePolicyEvaluator`: the target is capped at the maximum, and the decision is `Blocked("max_entry_buckets")`). A segment with one bucket gets exactly one owner, subscribed Exclusive, and consumers beyond the segment count stay idle until the group or the layout changes (`SubscriptionCoordinator.computeAssignment`).
+   2. **Probed** (rows 16 to 18): three consumers on a one-segment topic, keyed and keyless messages interleaved. Exactly one consumer was active and received all 60 messages in order. Stopping it, another took over and received the next 60 in order, nothing lost or doubled.
+   3. **The budget alone isn’t enough** when autoscaling is on: with the per-segment maximum at its default (1,024), the controller rebucketed the segment as consumers joined, and all three consumers received a share (row 17).
+   4. **Splits and merges keep per-segment order**, so autoscaling can stay on. A split’s children wait until the parent is drained, and each child is one segment with one owner, in full order; probed with a split mid-stream (row 18). Order across children holds per key, as across partitions today, but not for keyless messages, which spread across the children as they spread across partitions today. A merge’s child waits for both parents. What autoscaling changes is the segment count, which today’s partition count kept fixed; a deployment that wants a fixed count keeps autoscaling off.
+   5. **Per-key order is the fallback**, on a broker without those two settings: once consumers outnumber segments, a segment is shared by key bucket, and order holds only per key (row 7). The client can’t see a segment’s bucket count, so swissknife’s README states the two settings as a requirement for operators, and the test container sets them (section 3.12).
+   6. `MessageConsumer`’s and pillar’s docs say “ordered per segment, at least once; per key only on a broker that shares segments by key”.
 3. **Acknowledgement is in receive order.** `ReceivedMessage.acknowledge()` covers this message and everything this topic’s consumer delivered before it, across segments.
    1. That’s v5’s position vector: each message carries the latest delivered position of every segment (source: `ScalableStreamConsumer.acknowledgeCumulative`).
    2. So a caller acknowledges a message only once it’s done with every earlier one from that topic. pillar’s processor already works this way: handle, acknowledge, receive. The adapter’s own skips never depend on how callers behave (section 3.2, item 2).
    3. It returns once the acknowledgement is queued, flushed at once (`acknowledgmentGroupTime(ZERO)`), with no receipt.
    4. The docs of `ReceivedMessage` and `MessageConsumer` state all of this (api-and-sdk-design rule 4).
-4. **Specification cases** in the consumer specification every adapter runs:
-   1. More consumers than segments: each key on one consumer, in order.
-   2. Acknowledge the third of five, reopen: the fourth comes next.
-   3. Message n’s handler fails, n+1 is corrupt, restart: n is redelivered (section 3.2).
-   4. Three consumers on one segment, one leaves mid-stream: nothing lost and nothing doubled (section 3.2).
+4. **Specification cases** in the consumer specification every adapter runs, against a broker with the two settings:
+   1. More consumers than segments: one consumer per segment receives it in full order, keyed and keyless messages alike, and the others stay idle; stopping the active one, another continues in order.
+   2. A split mid-stream: the parent is drained before its children, each child in full order.
+   3. Acknowledge the third of five, reopen: the fourth comes next.
+   4. Message n’s handler fails, n+1 is corrupt, restart: n is redelivered (section 3.2).
    5. Interleaved topics, close, reopen: nothing skipped.
    6. Receive two messages without acknowledging them, the third is corrupt, restart: both earlier messages are redelivered (section 3.2, item 2).
+   7. The fallback, against a broker with the default bucket budget: three consumers on one segment, one leaves mid-stream: each key in order on one consumer, nothing lost and nothing doubled (section 3.2).
 
 ### 3.2 How the consumer adapter works
 
@@ -208,24 +218,27 @@ Nothing in the workspace uses Pulsar transactions, readers, seeks, negative ackn
 
    Anything else, including a wrapped `IndexOutOfBoundsException` (no 1.12.2 site throws one, and the probe produced none), is **unmatched** (item 4) and retries.
 
-   **Outcomes that never reach `value()`.** `ConsumerImpl` handles these before a message is delivered, so our classifier never sees them:
+   **Outcomes that never reach `value()`.** `ConsumerImpl` handles these before a message is delivered, so our classifier never sees them. They’re re-checked with chunking on, as our producers send (section 3.10): a chunked message is one entry per chunk, reassembled by the consumer, then decompressed as a whole.
 
    | # | What happens | Where | Outcome | Under the rule |
    |---|---|---|---|---|
-   | 19 | Checksum mismatch | `ConsumerImpl:1699`, `:1709` | Discarded: Pulsar acknowledges it individually with a validation error (`discardCorruptedMessage`) and logs “Discarding corrupted message” | Matches skip (corrupt), but **bypasses our skip log** |
-   | 20 | A batch that can’t be read | `ConsumerImpl:1666`, `:2247` | Discarded, the same way | Matches skip, and bypasses our skip log. Our producers don’t batch |
-   | 21 | A payload larger than the broker’s `maxMessageSize` | `ConsumerImpl:2617` | Discarded, the same way | Matches skip only while the broker’s `maxMessageSize` stays the same: the payload is corrupt, **or was written under a larger broker limit** that has since been lowered, in which case a valid message is discarded. Bypasses our skip log either way. The broker’s limit is never lowered for a topic in use |
-   | 22 | A compressed payload that won’t decompress | `ConsumerImpl:2620-2645` | Not delivered, not acknowledged, permits returned. On a segment this consumer holds whole, our next cumulative acknowledgement covers it. On a shared segment v5 acknowledges only the IDs it tracked, so it stays unacknowledged and comes back on reconnect | Matches skip (corrupt), and bypasses our skip log |
-   | 23 | A compressed payload whose uncompressed size exceeds the consumer’s `maxMessageUncompressedSize` | `ConsumerImpl:2620-2645` | As row 22 | An environment problem, so it must not be passed over silently. **Closed by construction** for our producers: see the size bound below |
+   | 19 | Checksum mismatch | `ConsumerImpl:1699`, `:1709` | Discarded: Pulsar acknowledges it individually with a validation error (`discardCorruptedMessage`) and logs “Discarding corrupted message”. For one chunk of a chunked message, the rest of that message then arrives out of order and is discarded too (row 26) | Matches skip (corrupt), but **bypasses our skip log** |
+   | 20 | A batch that can’t be read | `ConsumerImpl:1666`, `:2247` | Discarded, the same way | Matches skip, and bypasses our skip log. Our producers don’t batch: chunking works only with batching off (`ProducerImpl:657`) |
+   | 21 | An entry larger than the broker’s `maxMessageSize` | `ConsumerImpl:2617` | Discarded, the same way. With chunking on this is per chunk: each chunk is at most `maxMessageSize` | Matches skip only while the broker’s `maxMessageSize` stays the same: the payload is corrupt, **or was written under a larger broker limit** that has since been lowered, in which case a valid message is discarded. Bypasses our skip log either way. The broker’s limit is never lowered for a topic in use |
+   | 22 | A compressed payload that won’t decompress | `ConsumerImpl:2620-2645`, after reassembly | Not delivered, not acknowledged, permits returned. On a segment this consumer holds whole, our next cumulative acknowledgement covers it (probed: it didn’t come back after a reopen, row 19 of section 1). On a shared segment v5 acknowledges only the IDs it tracked, so it stays unacknowledged and comes back on reconnect | Matches skip (corrupt), and bypasses our skip log |
+   | 23 | A payload whose uncompressed size exceeds the consumer’s limit | `ConsumerImpl:2620-2645`. The limit is `max(maxMessageUncompressedSize, maxMessageSize)` times the number of chunks (`effectiveMaxMessageUncompressedSize`), so it binds a message in few chunks that compresses well | As row 22 | An environment problem, so it must not be passed over silently. **Closed by construction** for our producers: see the size bound below |
+   | 24 | A chunked message still incomplete 60 seconds after its first chunk | `ConsumerImpl:3834-3874` (`expireTimeOfIncompleteChunkedMessage`, one minute; v5’s `StreamConsumerBuilder` can’t set it) | Its received chunks are **acknowledged** and dropped (`removeChunkMessage(…, true, …)`) | Not corrupt, so the rule says don’t pass it over, but Pulsar does. From our producers it means one that stopped mid-message: its send failed, as `MayHaveBeenPublished`, and the caller’s retry publishes it whole. A producer that stalls a minute between chunks would lose a sent message |
+   | 25 | More than 10 chunked messages incomplete at once on one segment consumer | `ConsumerImpl:3821-3831` (`maxPendingChunkedMessage`, 10; `autoAckOldestChunkedMessageOnQueueFull`, false; neither settable in v5) | The oldest is dropped and left unacknowledged, then covered by our next cumulative acknowledgement on a segment held whole | An environment problem passed over silently. Needs more than ten producers interleaving chunked messages on one segment at once; nothing in the workspace comes near |
+   | 26 | A duplicate or out-of-order chunk | `ConsumerImpl:1895-2070` (`processMessageChunk`) | A duplicate is acknowledged and dropped; an out-of-order chunk drops its message’s partial state, acknowledged if older than the expiry, otherwise left for redelivery | A duplicate is harmless. An out-of-order chunk follows a lost or corrupt one (rows 19 and 21) |
 
-   **The size bound that closes row 23.** One internal constant, L = 4 MB (4,194,304 bytes), bounds a value both ways:
-   1. Our clients set `maxMessageUncompressedSize` to L (`PulsarClientBuilder.maxMessageUncompressedSize`), a fixed value independent of the JVM’s memory. Pulsar raises it to the broker’s `maxMessageSize` when that’s larger, so the consumer’s limit is never below L.
+   **The size bound that closes row 23: anything our producers write, our consumers can read.** One internal constant, L = 64 MB (67,108,864 bytes), bounds a value both ways:
+   1. Our clients set `maxMessageUncompressedSize` to L (`PulsarClientBuilder.maxMessageUncompressedSize`), a fixed value independent of the JVM’s memory. Pulsar raises it to the broker’s `maxMessageSize` when that’s larger, and multiplies it by the number of chunks, so a consumer accepts at least L for any message.
    2. Our producer’s `Schema.encode` refuses an encoded value larger than L, which the producer reports as `MessagePublishingFailed` with `NotPublished` (section 3.10).
    3. So every message our producers send fits every consumer’s limit, whatever its memory, and row 23 can’t arise from them.
-   4. **What L is:** a new limit on the **uncompressed** value, stricter than the broker’s, which limits only the compressed size. A highly compressible 20 MB value would pass the broker and is refused by L. That’s accepted, because nothing in the workspace sends large messages (README principle 7).
-   5. **Why 4 MB:** ZLIB makes data that doesn’t compress slightly larger, so a value just under the broker’s default `maxMessageSize` of 5 MB could exceed it once compressed and be refused by Pulsar’s own check (`ProducerImpl:617`). A megabyte of margin makes that path unreachable for our producers. Holding one 4 MB payload decompressed fits any service’s direct memory, which the default limit (the lower of 256 MB and half the direct memory) only guarantees when direct memory is large.
-   6. **Proved by behaviour,** because v5’s configuration can’t be read back (section 3.8). Using bytes that don’t compress, a test checks that a consumer receives a message of exactly L and that the producer refuses L plus one byte. It also records whether Pulsar’s own size check counts the message’s metadata; from source, the client’s check compares the compressed payload alone (`ProducerImpl:617`).
-
+   4. **What L is:** a limit on the **uncompressed** value. The broker limits each chunk’s compressed size, and chunking lets a message span many chunks, so without L nothing bounded a value; a 100 MB value of zeros compresses into one chunk and is left undelivered by a consumer on a 64 MB limit (probed, row 19 of section 1). Refusing above L is new, and the owner asked for it: until now nothing stopped a producer writing what consumers couldn’t read.
+   5. **Why 64 MB, against direct memory.** A consumer holds a chunked message’s compressed bytes in one direct buffer from its first chunk (`ConsumerImpl:1996`), then the decompressed payload, so one value of L needs at most 2L of direct memory, 128 MB. The worst case the client allows, ten chunked messages in reassembly at once (row 25) and one being decompressed, is 11L, about 700 MB. Our services run with a 4096 MB memory limit and `MaxRAMPercentage=70`, so about 2.9 GB of heap, and Netty’s direct memory defaults to the same: the worst case fits with room, and the usual case is a small fraction. L is also a quarter of Pulsar’s own default limit, 256 MB, which a smaller service’s direct memory might not cover; it’s the client’s memory limit for pending sends (64 MB by default), and one send may exceed that limit, so a value of L never blocks forever (`MemoryLimitController.tryReserveMemory`). And nothing in the workspace sends values near that size.
+   6. **How it behaves with chunking, probed** (row 19 of section 1), with chunks of 5 MB and the client’s limit at 64 MB: values of 20, 64 and 70 MB that don’t compress arrived intact, in 5, 13 and 15 chunks. The 70 MB one passed the consumer because its limit is per chunk: only the producer’s check bounds a chunked value at L.
+   7. **Proved by behaviour,** because v5’s configuration can’t be read back (section 3.8). Using bytes that don’t compress, a test checks that a consumer receives a value of exactly L and that the producer refuses L plus one byte. It records how many chunks each takes, and whether Pulsar’s chunk size counts the message’s metadata; from source, the producer reserves the metadata’s size in each chunk (`ProducerImpl:661-665`).
 4. **The classifier is one function over that table.** `PulsarDecodeFailure.classify(failure)` walks rows 1 to 18 in order and returns `Undecodable(row, reason)`, `Retry(row)` or `Unmatched(failure)`. Each row is data: the class matched by name and exactly, as the direct cause of a `SchemaSerializationException` or as the raw exception; the extra condition where there is one (rows 3 to 6 and 9 check the top stack frame); and its class. Every row also requires that no Pulsar client exception appears anywhere in the chain, because Pulsar’s client exception is itself an `IOException` (row 5 of section 1). Pulsar’s exception classes aren’t on the compile classpath, so they’re matched by name.
    1. **`Unmatched` is loud.** It retries like `Retry`, but it’s logged as an error and shown in the consumer’s health detail as “unclassified decode failure: `<class>`”, so a gap in the table is seen, not just retried.
 5. **A miss fails the build.**
@@ -254,10 +267,10 @@ Nothing in the workspace uses Pulsar transactions, readers, seeks, negative ackn
 ### 3.5 Message IDs: our own versioned codec
 
 1. **Domain values.**
-   1. `Message.Id` becomes an opaque identity: equality and `stringRepresentation`, with no topic, partition or ordering. The topic belongs to the message: `ReceivedMessage.topic` becomes its own property.
+   1. `Message.Id` keeps its shape: `topic`, `partition`, `stringRepresentation` and `Comparable` (section 3.14).
    2. The Pulsar adapter has two cases:
-      1. `PulsarMessageId(topic, segment, ledger, entry, batchIndex)`, with equality by value.
-      2. `UnrecognisedMessageId(text)`, with equality by text.
+      1. `PulsarMessageId(topic, segment, ledger, entry, batchIndex)`, with equality by value. It compares by segment, ledger, entry and batch index: position order within a segment, and a consistent order across segments, as today’s IDs compare by position with the partition as a tiebreak. Its `partition` is null, as for a topic without partitions today: a scalable topic has segments, not partitions.
+      2. `UnrecognisedMessageId(topic, text)`, with equality by text, kept when the `-:TOPIC:` part parses but the rest doesn’t (item 2.3). It compares with other unrecognised IDs by text, and comparing it with a `PulsarMessageId` fails, as comparing IDs of different kinds fails today. A value whose topic can’t be parsed fails to read, as today.
    3. A received message also keeps the live v5 ID privately, for acknowledging.
 2. **On the wire.**
    1. Properties carry `-:TOPIC:<topic>-:ID:segment-position.1:<hex>`. The marker names the format, “segment-position”, version 1, not a client version.
@@ -271,15 +284,17 @@ Nothing in the workspace uses Pulsar transactions, readers, seeks, negative ackn
       1. A missing batch index (field 4) reads as −1, Pulsar’s value for a message that isn’t batched.
       2. A missing ledger or entry makes the whole ID unrecognised.
       3. A varint longer than 10 bytes, the most a 64-bit value takes, is refused, and so is one cut short.
-   4. A real-broker test pins the extraction for a plain and a batched message, so a change to Pulsar’s layout fails our build. Our producers don’t chunk, but the parser stays robust to a chunked ID: it skips field 7 like any length-delimited field, and the fuzz target covers it.
-   5. Reading a stored ID never touches Pulsar.
+   4. **Chunked messages.** A chunked message’s ID carries the last chunk’s position in its top-level fields and the first chunk’s in field 7 (`ChunkMessageIdImpl.toByteArray`). Probed (row 19 of section 1): a 20 MB message in 5 chunks gave `08 03 10 04 30 00 3a 06 08 03 10 00 30 00`, ledger 3 and entry 4 at the top, and field 7 holding ledger 3, entry 0. The codec keeps the last chunk’s position, which identifies the message as uniquely as any entry does, and skips field 7.
+   5. A real-broker test pins the extraction for a plain, a batched and a chunked message, so a change to Pulsar’s layout fails our build.
+   6. Reading a stored ID never touches Pulsar.
 4. **The message codec specification** (compatibility-and-wire-formats rule 5):
    1. Every ID reads back as written.
    2. The bytes are pinned, case by case.
    3. An unknown marker, a wrong length and foreign bytes read as unrecognised, keeping the text.
    4. An unrecognised value round-trips exactly: the whole original property value, `-:TOPIC:` included, is written back byte for byte, not re-wrapped.
-   5. The protobuf parser’s rules: a missing field 4 reads as −1, a missing ledger or entry is unrecognised, an 11-byte varint and a truncated one are refused, and a length-delimited field before or after the varints is skipped.
-   6. A fuzz target decodes arbitrary input, expecting an unrecognised ID or one that re-encodes to the same text, for the codec and for the protobuf parser alike.
+   5. The protobuf parser’s rules: a missing field 4 reads as −1, a missing ledger or entry is unrecognised, an 11-byte varint and a truncated one are refused, and a length-delimited field before or after the varints is skipped, including the probed chunked ID above, which reads as the last chunk’s position.
+   6. `PulsarMessageId` ordering: by position within a segment, and consistently across segments.
+   7. A fuzz target decodes arbitrary input, expecting an unrecognised ID or one that re-encodes to the same text, for the codec and for the protobuf parser alike.
 5. **Hostile input.** The codec and the protobuf parser decode bytes from outside the process, so they get a review against hostile input.
 
 ### 3.6 Topics
@@ -295,7 +310,7 @@ class Topic(val kind: Kind, val namespace: Namespace, val name: Name) {
     sealed interface Kind {
         val protocol: Name
 
-        /** A topic that splits and merges segments with load, keeping per-key order. */
+        /** A topic that splits and merges segments with load, keeping each segment in order. */
         data object Scalable : Kind { override val protocol = Name("topic") }
     }
 
@@ -320,10 +335,10 @@ class Topic(val kind: Kind, val namespace: Namespace, val name: Name) {
 ### 3.8 Client configuration
 
 1. **The settings** are `<root>.broker.url`, `<root>.connection.timeout`, `<root>.operation.timeout` and `<root>.consumer.hand.over.limit`.
-   1. The hand-over limit is a duration with units, `2m` by default: how long a consumer’s subscribe may be refused as busy before it warns (section 3.9). It belongs to the client’s settings, not to each consumer’s options, because its right value follows the broker’s consumer session grace period, which the client can’t read, and because tests shorten it through the environment like any other setting.
    1. A broker URL with another scheme is a named problem that lists the accepted values: “accepts `pulsar://` or `pulsar+ssl://`”, as `OutOfRange` does. It never surfaces as an exception from the builder at start-up (configuration rule 9).
    2. Lookups use the operation timeout, as v5 does.
-2. **What happens to removed keys.** `lookup.timeout` and `configuration.*` are simply removed. A stale key falls under the root’s `UnknownKeys` policy: reported by default for this root, refused with `UnknownKeys.Refuse`. There is no compatibility shim; CONTEXT.md rules them out.
+   3. The hand-over limit is a duration with units, `2m` by default: how long a consumer’s subscribe may be refused as busy before it warns (section 3.9). It belongs to the client’s settings, not to each consumer’s options, because its right value follows the broker’s consumer session grace period, which the client can’t read, and because tests shorten it through the environment like any other setting.
+2. **What happens to the keys v5 can’t honour.** `lookup.timeout` and `configuration.*` go, because v5 has nothing to give them to: its builder has no lookup timeout (lookups use the operation timeout) and no `loadConf` (section 3.14). A stale key falls under the root’s `UnknownKeys` policy: reported by default for this root, so a service that still sets one keeps starting, and refused with `UnknownKeys.Refuse`. There is no compatibility shim; CONTEXT.md rules them out.
 3. **Each setting reaches the client** (configuration rule 5). The tests that prove it are rewritten for the v5 builder, which has no readable configuration, so they test behaviour instead:
    1. **The connection timeout** reaches only `ConnectionPool`’s Netty `CONNECT_TIMEOUT_MILLIS`, which bounds the TCP connect. So it’s proved against a local endpoint that never completes the TCP handshake. No single mechanism does that on both platforms (probed with raw sockets):
       1. on Linux, a listening socket that’s never accepted, with its backlog already full: the kernel drops further SYNs, and a connect hangs until its own timeout. On macOS the same setup is refused at once with a reset;
@@ -331,9 +346,8 @@ class Topic(val kind: Kind, val namespace: Namespace, val name: Name) {
 
       A small test fixture picks the mechanism by operating system and checks it first with a raw socket: if that connect completes or is refused within a second, the fixture fails, so the test can’t pass for the wrong reason. The test then asserts the client fails after the configured timeout, not before, and within a bound. Neither Toxiproxy, which accepts at once, nor a public unroutable address, which depends on the host’s network, can do this;
    2. **the operation timeout**, through a Toxiproxy `timeout` toxic added once the client is connected, so the TCP connect and the protocol handshake are done and only the request stalls. Producer creation then fails after the operation timeout, not before.
-4. **TLS and authentication** go through `newClient(environment, customize)`, which customises the v5 `PulsarClientBuilder`, until a deployment needs typed settings.
-   1. Why the client keeps a raw hook: it’s built once at the composition root from deployment-specific objects (an `Authentication`, a `TlsPolicy`), and v5’s typed builder is already job-shaped. Duplicating it in our settings before anyone needs it would be speculative.
-   2. Why producers and consumers lose theirs: their settings carry promises the adapter keeps (order, receive-order acknowledgement, dedup, message size), which a customiser could break silently.
+4. **TLS and authentication** go through `newClient(environment, customize)`, which customises the v5 `PulsarClientBuilder`, until a deployment needs typed settings. The client is built once at the composition root from deployment-specific objects (an `Authentication`, a `TlsPolicy`), and v5’s typed builder is already job-shaped.
+5. **Producers and consumers keep their customisers**, now over the v5 builders (section 3.10), because removing them would delete a capability today’s callers have.
 
 ### 3.9 Readiness and missing topics
 
@@ -356,43 +370,86 @@ class Topic(val kind: Kind, val namespace: Namespace, val name: Name) {
 
 ### 3.10 Producer and options
 
-1. **Consumer options.** `PulsarStreamConsumerOptions(initialPosition = InitialPosition.Earliest, decodeRetry = DecodeRetry())` is a plain class (compatibility rule 7), with a sealed type for the position.
-   1. Earliest becomes every consumer’s default: a behaviour change for anyone relying on pillar’s `{ this }` default (Pulsar’s Latest), noted in the release notes.
-   2. `DecodeRetry(initialDelay = 1.seconds, maximumDelay = 1.minutes)` is how long `receive()` waits before re-attempting a decode that must be retried (section 3.3, item 1): the initial delay first, then doubling up to the maximum. It’s a small plain value, comparable and with a defined shape, where a delay sequence could be once-only and escape `receive()` when exhausted. pillar’s `EventProcessingRetry(initialDelay, maximumDelay)` is exactly that policy and maps onto it, so the policy is configured once, in pillar.
-2. **The producer takes no options.** Its settings are built in: batching off, chunking off, ZLIB, Murmur3.
-   1. **Chunking goes.** It exists to send messages beyond the broker’s `maxMessageSize`, and nothing in the workspace sends large messages (README principle 7). With it off, `maxMessageSize` bounds every message’s compressed size, and the encoder bounds its uncompressed size at L (section 3.3, the size bound that closes row 23).
-3. **`MessagePublishingFailed(topic, effect, cause)`** is a published `messaging-domain` exception that `MessageProducer` documents (api-and-sdk-design rule 13). Its effect is either:
+1. **Customisers stay, over the v5 builders.** Every factory keeps its `customize` parameter, typed on v5’s `StreamConsumerBuilder` or `ProducerBuilder`, applied after the adapter’s own settings as today, so today’s precedence holds. Today’s defaults carry over:
+   1. swissknife’s consumer default, `defaultConsumerCustomization()`, keeps Earliest. Failover, its subscription type, is what the Stream consumer does on a broker with one bucket per segment (section 3.1). `startPaused` becomes the adapter starting its pump only on `start()`, the same observable behaviour. Acknowledgement receipts have no v5 equivalent (section 3.14).
+   2. swissknife’s producer default, `defaultProducerCustomization()`, keeps batching off, chunking on and ZLIB. The chunk size is left to the broker’s `maxMessageSize` (a policy chunk size of L, which `ProducerImpl:364` lowers to `maxMessageSize`). Murmur3 has no v5 setting: a scalable topic routes by its own key hash, and the first probe found v4 and v5 route keys alike.
+   3. pillar’s factories keep their `{ this }` default, which leaves Pulsar’s defaults: Latest for consumers; batching on, chunking off and no compression for producers. Services pass swissknife’s defaults through their connectors today, and keep doing so.
+   4. A subscription type is no longer a builder setting in v5. Exclusive and Failover map to the Stream consumer; Shared maps to a shared consumer over v5’s Queue consumer, from its own factory with a customiser over `QueueConsumerBuilder`: unordered, acknowledged one message at a time, with the same receive-side decoding and skip rule, a skip acknowledging only itself (section 3.14).
+2. **Consumer options.** `PulsarStreamConsumerOptions(decodeRetry = DecodeRetry())` is a plain class (compatibility rule 7). The initial position stays a customiser setting, as today.
+   1. `DecodeRetry(initialDelay = 1.seconds, maximumDelay = 1.minutes)` is how long `receive()` waits before re-attempting a decode that must be retried (section 3.3, item 1): the initial delay first, then doubling up to the maximum. It’s a small plain value, comparable and with a defined shape, where a delay sequence could be once-only and escape `receive()` when exhausted. pillar’s `EventProcessingRetry(initialDelay, maximumDelay)` is exactly that policy and maps onto it, so the policy is configured once, in pillar.
+3. **The producer refuses a value above L.** Its `Schema.encode` refuses an encoded value larger than L, 64 MB, whatever the customiser sets, so anything our producers write our consumers can read (section 3.3, the size bound that closes row 23). Chunking stays on by default, as today.
+4. **`MessagePublishingFailed(topic, effect, cause)`** is a published `messaging-domain` exception that `MessageProducer` documents (api-and-sdk-design rule 13). Its effect is either:
    1. `NotPublished`, when creating the producer was refused (a missing topic or an incompatible schema), or when the client refused the message before transmitting it. Each such refusal is matched by class and pinned by a test:
-      1. an oversized message: our encoder’s refusal above L (section 3.3), and Pulsar’s refusal of a compressed size above the broker’s `maxMessageSize` (`ProducerImpl:617`). The v5 API has no type for the latter: v4 throws `InvalidMessageException`, which `V5ExceptionMappings.toV5Exception` doesn’t list, so it reaches us as a plain v5 `PulsarClientException` caused by it, matched by the v4 class’s name in the cause chain. With L at 4 MB our producers can’t reach it, but it’s mapped anyway, and a test pins the matching by sending incompressible bytes above `maxMessageSize` through a producer without our encoder;
+      1. an oversized message: our encoder’s refusal above L (section 3.3), and Pulsar’s refusal of a compressed size above the broker’s `maxMessageSize` (`ProducerImpl:617`). The v5 API has no type for the latter: v4 throws `InvalidMessageException`, which `V5ExceptionMappings.toV5Exception` doesn’t list, so it reaches us as a plain v5 `PulsarClientException` caused by it, matched by the v4 class’s name in the cause chain. A producer whose customiser turns chunking off reaches it for a value between `maxMessageSize` and L, so it’s mapped, and a test pins the matching by sending incompressible bytes above `maxMessageSize` through a producer without our encoder;
       2. an encode failure: our `Schema.encode` failing, found in the cause chain whatever Pulsar wraps it in;
       3. a closed producer: v5’s `PulsarClientException.AlreadyClosedException`, which `V5ExceptionMappings` maps from v4’s; or
    2. `MayHaveBeenPublished`, for any other failure after the send started.
 
 ### 3.11 Domain changes and deletions
 
-1. **Deleted:**
-   1. `PartitionAssignmentChangesAwareMessageConsumer`, `PartitionedAwareMessageConsumer`, `PartitionAssignmentChangesAware`, `PartitionAssignmentChange`, `PartitionAssigned`, `PartitionUnassigned`, `TopicPartition`, `Topic.Partition`, and `newPartitionAssignmentAwareMessageConsumer`.
-   2. `Message.Id.partition`, `Message.Id.topic`, and `Comparable` on `Message.Id` and `ReceivedMessage`. Sorting a multi-segment topic’s messages would throw, and nothing sorts them (README principle 7).
-   3. The v4 helpers in `pulsar-utils`.
-   4. The `partition` parameters of `ReceivedMessageSpy` and `Message.Id.ulid`, and `UlidMessageId.compareTo`.
-2. **Changed:** `ReceivedMessage.topic` becomes its own property, and `ReceivedMessage.producerName` becomes `Name?`, because v5’s is optional.
+1. **Deleted, because v5 can’t provide them** (section 3.14; decision 1):
+   1. `PartitionAssignmentChangesAwareMessageConsumer`, `PartitionedAwareMessageConsumer`, `PartitionAssignmentChangesAware`, `PartitionAssignmentChange`, `PartitionAssigned`, `PartitionUnassigned`, `TopicPartition`, and `newPartitionAssignmentAwareMessageConsumer`. v5’s consumer builders take no listener, so assignment changes can’t be observed.
+   2. The v4 helpers in `pulsar-utils`, which the v4 API’s removal takes with it.
+2. **Kept as today:** `Message.Id.topic`, `Message.Id.partition` (null on a scalable topic, as on a topic without partitions today), `Topic.Partition`, `Comparable` on `Message.Id` and `ReceivedMessage`, and `ReceivedMessage.producerName` as a non-null `Name`. v5’s `producerName()` is an `Optional`, but every message carries one, because `producer_name` is a required field of Pulsar’s message metadata; the adapter fails loudly if one is ever missing.
+3. **Added:** `ReceivedMessage.brokerEntry`, the broker-entry index and publish time (section 3.13).
 
 ### 3.12 Broker and test container
 
-1. **No broker setting is required.**
-2. **The test container sets two values** through `withBrokerEnv`:
-   1. a short `scalableTopicConsumerSessionGracePeriodSeconds`;
-   2. `scalableTopicAutoScaleEnabled=false`, so segment counts stay what each test created.
+1. **Two broker settings are required for per-segment order**, `scalableTopicEntryBucketBudget=1` and `scalableTopicEntryBucketMaxPerSegment=1` (section 3.1). Both are broker-wide; Pulsar has no per-namespace or per-topic form. swissknife’s README states them as a requirement for operators, beside automatic topic creation off; without them the order guarantee falls back to per key. Recording the broker-entry index needs two more (section 3.13).
+2. **The test container sets** through `withBrokerEnv`:
+   1. the two order settings;
+   2. `brokerEntryMetadataInterceptors` and `exposingBrokerEntryMetadataToClientEnabled=true` (section 3.13);
+   3. a short `scalableTopicConsumerSessionGracePeriodSeconds`;
+   4. `scalableTopicAutoScaleEnabled=false`, so segment counts stay what each test created.
 
-   A dedicated test switches autoscaling on to cover split and merge.
+   A dedicated test switches autoscaling on to cover split and merge, and one runs against the default bucket budget for the per-key fallback.
 3. **Toxiproxy** comes in as a test dependency of `pulsar-test-utils` (Testcontainers’ Toxiproxy module), for the operation-timeout test and the dropped-connection case. It lets a test cut or stall an established connection on its own schedule, which pausing or killing the container can’t do precisely. The connection-timeout test uses the local black-hole fixture instead (section 3.8).
+
+### 3.13 The broker-entry index
+
+The owner requires PIP-70’s per-partition index and broker publish time to keep working on our topics.
+
+1. **It works on scalable topics, per segment** (source and probe, row 20 of section 1).
+   1. `AppendIndexMetadataInterceptor` and `AppendBrokerTimestampMetadataInterceptor` still exist in 5.0.2 (`org.apache.pulsar.common.intercept`), enabled with `brokerEntryMetadataInterceptors`, and sent to clients when `exposingBrokerEntryMetadataToClientEnabled=true` (default false).
+   2. The index lives in each managed ledger, that is each segment topic, starting at 0 (`AppendIndexMetadataInterceptor` starts at −1). Nothing in the scalable-topic code seeds it.
+   3. **Across a split or a merge it restarts:** probed, segment 0 counted 0 to 5; after a split its children 1 and 2 each started again at 0; after merging them, segment 3 started at 0. So it isn’t continuous per key range. The pair (segment, index) is unique and increasing within a segment.
+   4. It counts entries, not messages: a 3-chunk message advanced it by 3 and carried the last chunk’s index (probed). Without chunking or batching it’s dense per segment.
+   5. The broker publish time is the broker’s clock, distinct from the producer’s publish time, which is what v5’s `Message.publishTime()` returns (`MessageV5:139`, despite its doc).
+2. **The v5 `Message` doesn’t expose either.** The only route is `V5Interop.v4Message(message)`, which returns the underlying v4 message with `getIndex()` and `getBrokerPublishTime()`, probed. `V5Interop` is `@InterfaceAudience.Private`: “not a public API … may change without notice”.
+3. **How the adapter exposes it.** `ReceivedMessage` gains `brokerEntry: BrokerEntry?`, null when the broker doesn’t stamp entries. `BrokerEntry(log: Name, index: Long?, publishedAt: Instant?)` is a plain published class in `messaging-domain`: `log` names what the index counts within, the segment topic for Pulsar (`segment://…`), so an index is never compared across logs; `index` and `publishedAt` are each null when the broker runs only the other interceptor. The adapter reads it in one function over `V5Interop`, contained there, and returns null if that route ever stops working, logging it once, rather than failing the message.
+4. **Pinned:** a real-broker test with both interceptors checks the index per segment, its restart on a split and a merge, a chunked message’s index, and the broker publish time. The version pin (section 3.3, item 5.3) fails the build when either version changes, so the `V5Interop` route is re-checked. The upstream issue asks for both on the v5 `Message` (section 9).
+5. **What it gives us:** observability, not identity. IDs, dedup and order checks already use positions, which are unique and increasing within a segment and exist whether or not the interceptors run, so they don’t change. The index adds a dense count per segment for lag and gap reporting, and the broker’s clock for latency; a gap in a segment without chunking means an entry this consumer never saw, such as one Pulsar dropped before delivery (section 3.3, rows 19 to 26).
+
+### 3.14 Behaviour kept and changed
+
+The owner’s rule for this design: nothing is deleted or changed unless it’s strictly better, or the owner decided it. Each change against today:
+
+| # | Change | Verdict |
+|---|---|---|
+| 1 | Default initial position from Latest to Earliest | **Restored.** swissknife’s factories default to Earliest today and keep it; pillar’s `{ this }` default keeps Pulsar’s Latest. Customisers stay, so nothing moves (section 3.10). |
+| 2 | Decode failures skip instead of halting | **Owner decided:** keep. |
+| 3 | The partition-assignment-aware consumer and its types deleted | **Can’t be kept on v5:** its consumer builders take no listener, so assignment changes can’t be observed. Only swissknife’s own tests use it. Decision 1, and an item in the upstream issue. |
+| 4 | `lookup.timeout` and `configuration.*` retired | **Can’t be kept on v5:** no lookup timeout (lookups use the operation timeout) and no `loadConf`. A stale key is reported, not refused, by default, so no service stops starting (section 3.8). |
+| 5 | Send failures translated to `MessagePublishingFailed` | **Strictly better.** The v4 exception type goes with the v4 API whatever we do; the translation adds whether the message may have been published, and keeps Pulsar’s exception as its cause. |
+| 6 | `producerName` optional | **Restored:** stays a non-null `Name` (section 3.11). |
+| 7 | `Comparable` dropped | **Restored:** IDs compare by position, as today (section 3.5). |
+| 8 | `Message.Id.topic` and `Message.Id.partition` removed | **Restored:** both stay; `partition` is null on a scalable topic, as on a topic without partitions today. |
+| 9 | Producer and consumer customisers removed | **Restored**, over the v5 builders (section 3.10). |
+| 10 | Choosing a subscription type | **Restored where v5 can express it:** Exclusive and Failover map to the Stream consumer, Shared to a shared consumer over the Queue consumer. Key_Shared order is the Stream consumer on a broker that shares segments by key, a broker-wide setting (section 3.1). An Exclusive subscription’s second consumer stands by instead of failing to subscribe. |
+| 11 | Order per key | **Restored to per segment**, as per partition today, on brokers with the two settings (section 3.1). |
+| 12 | Chunking off | **Restored:** on by default, as today. |
+| 13 | A value above L refused | **Owner decided** (section 3.3, the size bound). |
+| 14 | `acknowledge()` cumulative | **Forced by v5’s ordered consumer:** only the Queue consumer acknowledges one message at a time. In receive order, it acknowledges nothing the caller hasn’t handled (section 3.1). |
+| 15 | Acknowledgement receipts | **Forced by v5:** it has none. |
+| 16 | A crashed consumer holds its segments for up to 60 seconds, where Failover moved at once | **Forced by v5’s sessions**; operators can shorten `scalableTopicConsumerSessionGracePeriodSeconds`. |
+| 17 | `persistent://` and `non-persistent://` topics replaced by `topic://` | **Owner decided:** native scalable topics everywhere. |
+| 18 | The ID string format | **Forced by v5’s IDs**; nothing is stored, and unrecognised IDs are now tolerated where today they throw (section 3.5). |
+| 19 | Decode retries inside `receive()`, readiness per consumer, the skip table, dedup | **Additions**, removing nothing. |
 
 ## 4. Decisions for the owner
 
-1.\* **Keyless messages.**
-   1. **Option A (recommended): accept per-key order only.** Keyless messages are allowed and documented as unordered. That’s the guarantee partitioned topics already gave, and every producer here keys its events.
-   2. **Option B: refuse keyless messages** in the producer, as `MessagePublishingFailed` with `NotPublished`. Order can then never be lost silently, but the key becomes required in practice.
-2.\* **Post the upstream issue** in section 9. I recommend yes. Its fix would remove our double decode and the class-name matching and the stack-frame check in section 3.3.
+1.\* **Accept deleting the partition-assignment-aware consumer and its types** (sections 3.11 and 3.14). v5’s consumer builders take no listener, so assignment changes can’t be observed; only swissknife’s own tests use it. I recommend accepting, and asking upstream for an assignment listener (section 9). The alternative is to keep a v4 consumer for it, which brings back the v4 API the owner chose to remove.
+2.\* **Post the upstream issue** in section 9. I recommend yes. Its fixes would remove our double decode, the class-name matching and the stack-frame checks in section 3.3, and the `V5Interop` route in section 3.13.
 
 Decided within the design, unless you object:
 
@@ -400,25 +457,26 @@ Decided within the design, unless you object:
 4. The skip rule in section 3.3: one principle, one table of every decoding exception, one classifier driven by it.
 5. Exact-ID dedup, bounded to 64 segments.
 6. Skipping inside `receive()`, with a skip’s acknowledgement held while earlier messages are outstanding.
-7. Options for consumers only.
-8. The `segment-position.1` codec, with unrecognised IDs kept as text.
+7. Customisers over the v5 builders, with today’s defaults, and the decode retry as the one option.
+8. The `segment-position.1` codec, with unrecognised IDs kept as text and IDs comparable as today.
 9. The `Topic` kind.
-10. The deletions in section 3.11.
+10. Per-segment order through two broker settings, stated as an operator requirement, with per-key order as the fallback.
 11. Per-consumer readiness that never fails on a busy segment, with the hand-over limit as a client setting.
 12. `acknowledgmentGroupTime` zero.
-13. The two test-container settings, Toxiproxy for the operation-timeout and dropped-connection tests, and a local black hole per operating system for the connection timeout.
+13. The test-container settings, Toxiproxy for the operation-timeout and dropped-connection tests, and a local black hole per operating system for the connection timeout.
 14. `receive()` owning decode retries, under the consumer options’ `DecodeRetry`, which pillar’s policy maps onto.
-15. Chunking off, and the 4 MB bound L on encoded values and on consumers’ uncompressed limit.
+15. Chunking on by default, as today, and the 64 MB bound L on encoded values and on consumers’ uncompressed limit.
+16. `ReceivedMessage.brokerEntry`, read through `V5Interop` until v5 exposes it.
+17. A shared consumer over v5’s Queue consumer, for what `SubscriptionType.Shared` did.
 
 ## 5. Rollout
 
 Steps 1 to 5 are single changes, each leaving every main branch building and green, and each released on its own. Steps 1, 2 and 3 change published contracts or a wire format, so they get two reviewers. Step 3 also gets the hostile-input review.
 
 1. **swissknife `messaging-domain`, deletions and changes.**
-   1. The section 3.11 list except `Message.Id.topic`, plus `MessagePublishingFailed` with its effect (thrown by the v4 producer for now).
+   1. The section 3.11 deletions, once decision 1 is taken; `MessagePublishingFailed` with its effect (thrown by the v4 producer for now); and `ReceivedMessage.brokerEntry` with a null default, which the v4 adapter fills from v4’s `getIndex()` and `getBrokerPublishTime()`.
    2. The acknowledgement docs say acknowledging a message “may also acknowledge earlier messages”. That’s true of the v4 adapter now and of the v5 one later, so callers learn the rule before it bites.
-   3. Users updated: pillar’s `UndecodableMessageSpy` keeps compiling (it overrides `producerName` with a non-null `Name`, which Kotlin allows, and passes no partition); the test utilities lose their partition parameters.
-   4. **`Message.Id.topic` stays until step 6**, and `ReceivedMessage.topic` keeps its default getter. Removing them here would break pillar: its spy (/Users/msollecito/coding/workspace/pillar/modules/messaging/test/utils/src/main/kotlin/sollecitom/libs/pillar/messaging/test/utils/message/EventMessageSpies.kt:25) doesn’t override `topic`, and line 48 calls `Message.Id.ulid(topic = …)`. Step 1 would then need a pillar change and a pillar release of its own, for a spy that step 7 replaces anyway. Moving the removal into the batch costs nothing and keeps step 1 swissknife-only.
+   3. pillar is untouched: `Message.Id`, `ReceivedMessage.topic`, `producerName` and the spies’ parameters all stay.
 2. **swissknife `messaging-domain`, topics.** `Topic.Kind`, holding the two v4 kinds and `Scalable` for now, with the boolean gone; the v4 adapter refuses `Scalable` by name.
 3. **swissknife, ID codec.** `segment-position.1`, `UnrecognisedMessageId`, the protobuf parser, the codec specification and the fuzz targets. Pure, and not yet used.
 4. **swissknife, schemas.** The v5 producer schemas and the `autoConsume()` decoding with its skip rule, beside the v4 schemas. The v5 API is already on the compile classpath through `pulsar-client-admin`’s pom, and the broker-backed cases in section 3.3 use `pulsar-client-v5` in tests only.
@@ -434,20 +492,20 @@ Steps 1 to 5 are single changes, each leaving every main branch building and gre
 
 6. **swissknife, the swap.**
    1. `pulsar-utils`, the messaging adapter, the Avro and JSON factories and the test utilities move to v5: client, settings, both readiness checks, the producer writing new IDs, and the Stream consumer with its pumps, receive-side decoding and skipping, exact-ID dedup and subscribe retry.
-   2. The v4 dependency, the v4 schemas and `Topic`’s v4 kinds go, and `pulsar-client-admin-original` comes in as `api` of `pulsar-test-utils`, with Toxiproxy beside it.
-   3. `Message.Id.topic` goes, and `ReceivedMessage.topic` becomes abstract, deferred from step 1. pillar’s spy goes in step 7, in the same batch.
+   2. The customisers move to the v5 builders with today’s defaults; the shared consumer over the Queue consumer; the 64 MB bound L in the client and the encoder; `brokerEntry` read through `V5Interop`.
+   3. The v4 dependency, the v4 schemas and `Topic`’s v4 kinds go, and `pulsar-client-admin-original` comes in as `api` of `pulsar-test-utils`, with Toxiproxy beside it.
    4. The behavioural timeout tests are rewritten, the “auto-created topics are partitioned” test is replaced by the missing-topic refusal, and the `toByteArray()` and double-decode benchmark is added.
    5. It’s three reviewable commits: client, producer, consumer.
 
    It can’t be released in parts without a build running both clients and both ID forms: the client type runs through about a dozen published signatures, and received IDs feed produced properties.
-7. **pillar.** The Pulsar modules’ signatures. The processor loses its halting decode path. `UndecodableMessageException`, `UndecodableMessageSpy` and the processor tests asserting the exception are replaced by tests that type and version mismatches retry. Its consumers get a `DecodeRetry` mapped from its `EventProcessingRetry`, and the paused-broker and dropped-connection cases run through its processor (section 3.3, item 5.6). Docs: per-key order, receive-order acknowledgement.
-8. **modulith-example.** `topic://`, module factory types, consumers in the readiness set, test specifications (initial segments, automatic creation off, test-container settings). The lookup-timeout and pass-through text in /Users/msollecito/coding/workspace/modulith-example/docs/service-shape-refactoring-plan.md (row D16) and the README’s settings are updated.
+7. **pillar.** The Pulsar modules’ signatures. The processor loses its halting decode path. `UndecodableMessageException`, `UndecodableMessageSpy` and the processor tests asserting the exception are replaced by tests that type and version mismatches retry. Its consumers get a `DecodeRetry` mapped from its `EventProcessingRetry`, and the paused-broker and dropped-connection cases run through its processor (section 3.3, item 5.6). Its factories’ customisers are typed on the v5 builders, keeping their `{ this }` default. Docs: per-segment order, receive-order acknowledgement.
+8. **modulith-example.** `topic://`, module factory types, consumers in the readiness set, test specifications (initial segments, automatic creation off, the test-container settings of section 3.12). The lookup-timeout and pass-through text in /Users/msollecito/coding/workspace/modulith-example/docs/service-shape-refactoring-plan.md (row D16) and the README’s settings are updated.
 9. **element-service-example.** The same, plus the notifier’s catch, the local starter’s readiness, and the README’s settings.
 
 10. **examples and docs.**
     1. The examples repository.
-    2. swissknife’s README: settings, and the automatic-creation-off requirement.
-    3. The release notes: skip instead of crash loop, per-key order, receive-order acknowledgement, Earliest, the 60-second hold, IDs no longer sorting, chunking off and the 4 MB value limit.
+    2. swissknife’s README: settings, and the requirements for operators: automatic topic creation off, `scalableTopicEntryBucketBudget=1` and `scalableTopicEntryBucketMaxPerSegment=1` for per-segment order, and the two PIP-70 settings for `brokerEntry`.
+    3. The release notes: skip instead of crash loop, receive-order (cumulative) acknowledgement, the 60-second hold, the 64 MB value limit, a shared consumer instead of `SubscriptionType.Shared`, and the partition-assignment-aware consumer’s removal.
     4. A decision record.
     5. The Pulsar section of /Users/msollecito/coding/workspace/analysis/library-feature-adoption/messaging-data-identity.md, pointing here.
 
@@ -462,22 +520,24 @@ I propose that `Topic` refuse both `-:TOPIC:` and `-:ID:` in names, as its own s
 
 | We lose | Weight |
 |---|---|
-| Order for keyless messages. | Low: never guaranteed on partitioned topics, and no producer sends them. |
+| The partition-assignment-aware consumer. | Low: only swissknife’s own tests use it (decision 1). |
+| Order guaranteed by the client alone: per-segment order now needs two broker-wide settings the client can’t check. | Medium: stated as an operator requirement, set in the test container, and per key at worst. |
+| Order among keyless messages across a split’s children. | Low: the same as across partitions today, and only with autoscaling on. |
 | Acknowledgement receipts. | Low: delivery is at-least-once anyway. |
 | Immediate failover on a crash: up to 60 seconds by default. | Medium for latency; brokers can tune it. |
 | One decode per message: there are now two, plus `toByteArray()`. | Measured in step 6. |
 | The broker checking a consumer’s schema at subscribe. | Low: our resolution is the consumer’s check. |
-| Sortable message IDs. | None: nothing sorts them. |
 | `loadConf` and a separate lookup timeout. | Low: no service sets them. |
-| Values whose encoding exceeds 4 MB, now that chunking is off, even when they’d compress below the broker’s limit. | Low: nothing in the workspace sends large messages. |
+| Values whose encoding exceeds 64 MB. | Low: nothing in the workspace sends values near that size. |
 | The shaded classpath. | Medium: more to align, now visible to pins and scans. |
 
 | We gain | Weight |
 |---|---|
-| Topics that split and merge with load, keeping per-key order, and consumers that scale past the segment count. | The capability the owner chose v5 for; no service needs it yet. |
+| Topics that split and merge with load, each segment kept in full order, and consumers standing by past the segment count. | The capability the owner chose v5 for; no service needs it yet. |
 | A poison message no longer crash-loops a service, and a bug stops its key range without losing data. | High, for reliability. |
 | Corrupt data and our own bugs kept apart by types. | High, for maintainability. |
-| A smaller published surface. | Moderate. |
+| Anything our producers write, our consumers can read. | Moderate: until now nothing bounded a value. |
+| The broker-entry index and publish time on every received message. | Moderate, for observability. |
 
 ## 7. Risks, ranked
 
@@ -495,13 +555,16 @@ I propose that `Topic` refuse both `-:TOPIC:` and `-:ID:` in names, as its own s
 12. **A stuck message blocks its key range,** and its children after a split, and the instance holding it keeps its segments until it stops. That’s intended; the subscribe retry and readiness that stays ready on a busy segment keep a fix deployable.
 13. **Skipping an oversized length rests on a stack-frame check**: a raw `UnsupportedOperationException` is skipped only when its top frame is in `org.apache.avro.SystemLimitException`. If Avro moves that check to another class, such messages go back to retrying forever, and if another failure were ever raised from that class, it would be skipped. Contained by the real-broker case (section 3.3, item 5, row 9), which fails if the check moves, and by the upstream issue, whose distinct exception types would remove the check.
 14. **A corrupt count on a collection of zero-byte items retries until someone intervenes** (section 3.3, row 7). Between the heap-derived cap, `max(1, maxMemory / 4 / 8)` items, and `Integer.MAX_VALUE - 8`, Avro raises `SystemLimitException`, which retries because a valid large collection on a small heap raises it too. Such a message blocks its key until someone raises the heap or `org.apache.avro.limits.collectionItems.maxAllocation`, or removes it. No data is lost. Only schemas with an array of zero-byte items are exposed; none of the workspace’s 128 `.avsc` files has an array of `null` or of zero-size `fixed` (checked by script, without following references between files).
-15. **Corrupt messages Pulsar drops itself bypass our skip log** (section 3.3, rows 19 to 22). They match the rule’s outcome, and Pulsar logs each one, but our skip log and its fields (key, event type) don’t see them. A payload that won’t decompress on a shared segment may also linger unacknowledged, holding the cursor back, until someone removes it.
+15. **Corrupt messages Pulsar drops itself bypass our skip log** (section 3.3, rows 19 to 22 and 26). They match the rule’s outcome, and Pulsar logs each one, but our skip log and its fields (key, event type) don’t see them. A payload that won’t decompress on a shared segment may also linger unacknowledged, holding the cursor back, until someone removes it.
+16. **Per-segment order rests on two broker-wide settings the client can’t check** (section 3.1). A broker without them shares segments by key once consumers outnumber segments, and the guarantee silently falls back to per key. Contained by the README’s operator requirement, the test container, the specification case, and every service keying its events, so the fallback is still per-key order.
+17. **Pulsar can drop a valid chunked message without telling us** (section 3.3, rows 24 and 25): one still incomplete after a minute is acknowledged, and the oldest of more than ten incomplete at once is left for our next cumulative acknowledgement. v5’s consumer builder can’t change either limit. From our producers the first needs a producer stalled a minute mid-message, and the second more than ten producers interleaving chunked messages on one segment. Contained by those being far from our traffic; the upstream issue asks for the settings.
+18. **`brokerEntry` uses `V5Interop`, a private API** (section 3.13). Contained in one function, failing soft to null, re-checked by the version pin and a real-broker test, and asked upstream as a public accessor.
 
 ## 8. What I couldn’t verify
 
 1. The reconnect duplicates and the hand-over of a leaving consumer’s entries. They come from source and the reviews; the step-6 specification cases will show them.
 2. The cost of the double decode and of `toByteArray()`, and v5’s throughput against v4.
-3. Per-key order across an automatic split or merge with our processor.
+3. Per-segment order across a load-driven split or a merge with our processor. The probe split by admin call; a split that autoscaling triggers takes the same layout path (`SegmentLayout.splitSegment`).
 4. A multi-broker cluster with ZooKeeper or Oxia. The probes ran in standalone mode.
 5. A broker-side storage error during a schema fetch. Read in source (`UnknownError`, an exception), not probed.
 6. The real image conflicts, licence audit and Trivy results.
@@ -512,10 +575,13 @@ I propose that `Topic` refuse both `-:TOPIC:` and `-:ID:` in names, as its own s
 11. The local black holes on other kernels. Probed with raw sockets on macOS (Darwin 27) and in a Linux container; the fixture’s self-check fails the test anywhere they don’t hold.
 12. The review’s `IndexOutOfBoundsException` from the classic decoder. Neither the source reading nor the probe reproduced it; the row is dropped, and one would now be unmatched and retry, loudly.
 13. That a message left undecompressed on a shared segment stays unacknowledged and returns on reconnect (section 3.3, row 22). It comes from source; the row-23 test records what actually happens.
+14. Rows 24 and 25 of section 3.3, a chunked message expiring incomplete and one evicted past ten pending: read in source, not probed.
+15. The shared consumer over v5’s Queue consumer: designed from the API, not probed.
+16. The broker-entry index on a multi-broker cluster, and when a segment’s ownership moves between brokers. The probe ran in standalone mode; the index lives in the managed ledger, which moves with the topic.
 
 ## 9. Draft upstream issue (not posted)
 
-**Title:** [Bug][client-v5] Schemas implemented against the v5 `Schema` interface never receive the writer’s schema version, and v5 messages don’t expose it
+**Title:** [Bug][client-v5] Schemas implemented against the v5 `Schema` interface never receive the writer’s schema version, and v5 messages don’t expose it (plus three v5 API gaps: broker-entry metadata, chunk reassembly settings, assignment events)
 
 **Version:** 5.0.2 (client `pulsar-client-v5`, broker `apachepulsar/pulsar:5.0.2`, standalone).
 
@@ -560,6 +626,9 @@ For the silent fallback: register `{a:int, b:int}`, produce `{a=1, b=2}`, `delet
 2. Add `Optional<byte[]> schemaVersion()` to the v5 `Message`.
 3. Make an unknown writer version fail the decode in the generic reader, or let it be configured to.
 4. Give payload decoding failures and schema-fetch failures distinct exception types.
+5. Expose the broker-entry metadata on the v5 `Message`: `Optional<Long> brokerEntryIndex()` and `Optional<Instant> brokerPublishTime()`. Today only `V5Interop`, which is private, reaches them, and `publishTime()` returns the producer’s time while its doc says the broker’s.
+6. Expose chunk reassembly on `StreamConsumerBuilder`: the pending-chunked-message limit, the incomplete-chunk expiry and what happens to an evicted message. Today they’re fixed at 10, one minute and “acknowledge on expiry”, which can drop a valid message.
+7. Add an assignment listener to the Stream consumer, as v4’s `ConsumerEventListener` gave Failover subscriptions, so an application can see which segments it holds.
 
 ## 10. Appendix: the probes’ key checks
 
@@ -581,7 +650,13 @@ when {
 // Broker killed:  SchemaSerializationException <- PulsarClientException <- CompletionException <- AnnotatedConnectException <- ConnectException
 // Same consumer name, second live instance: ConsumerBusyException "Exclusive consumer is already connected" after 6,414 ms; the first keeps receiving.
 // Schema.generic on a deleted-schema message: {"b": 1, "a": 2}, no error.
-// 3 consumers on 1 segment: all active, each key on one consumer, per-key order held.
+// 3 consumers on 1 segment, default bucket budget: all active, each key on one consumer, per-key order held.
+// 3 consumers on 1 segment, scalableTopicEntryBucketBudget=1 and scalableTopicEntryBucketMaxPerSegment=1: one active, all 60 in order;
+//   stop it: another receives the next 60 in order. Budget 1 alone with autoscaling on: rebucketed, all three active.
+// Split mid-stream with both settings: parent drained first by one consumer; each child on one consumer, in order; keys in order.
+// Chunking (batching off, 5 MB chunks, limit 64 MB): 20/64/70 MB intact in 5/13/15 chunks; 100 MB of zeros in 1 chunk left undelivered,
+//   covered by the next cumulative acknowledgement. Chunked ID: 08 03 10 04 30 00 3a 06 08 03 10 00 30 00 (last chunk 3:4, field 7 first chunk 3:0).
+// Broker-entry index (V5Interop.v4Message(m).getIndex()): segment 0: 0..5; split children: from 0; merged child: from 0; 3-chunk message: +3.
 // Missing topic:// with auto creation off: NotFoundException "Scalable topic not found".
 ```
 
@@ -589,10 +664,11 @@ when {
 
 1. Pulsar 5.0.2 sources jars from Maven Central:
    1. `pulsar-client-api-v5`;
-   2. `pulsar-client-v5`: `SchemaAdapter`, `MessageIdV5`, `ScalableStreamConsumer`, `ScalableConsumerClient`, `StreamConsumerBuilderV5`, `QueueConsumerBuilderV5`, `V5ReceiveQueue`, `PulsarClientBuilderV5`, `PulsarClientProviderV5`;
-   3. `pulsar-client-original`: `MessageImpl`, `PulsarClientImpl`, `ClientCnx`, `ConnectionPool`, `BinaryProtoLookupService`, `AutoConsumeSchema`, `MultiVersionGenericAvroReader`, `AbstractMultiVersionReader`, `MultiVersionSchemaInfoProvider`, `ConsumerConfigurationData`;
-   4. `pulsar-broker`: `SubscriptionCoordinator`, `ConsumerSession`, `ScalableTopicController`, `ScalableTopicService`, `DagWatchSession`, `ServerCnx`;
-   5. `pulsar-broker-common`: `ServiceConfiguration`;
-   6. `org.apache.avro:avro` 1.12.2: `BinaryDecoder`, `ResolvingDecoder`, `FastReaderBuilder`, `GenericDatumReader`, `GenericData`, `SystemLimitException`, `io.parsing.Symbol`, `util.ByteBufferInputStream`; and Pulsar’s `MessageV5`, `MessageImpl`, `AutoConsumeSchema`, `AbstractStructSchema`, `GenericAvroSchema`, `AbstractMultiVersionReader`, `MultiVersionGenericAvroReader` and `GenericAvroReader`.
+   2. `pulsar-client-v5`: `SchemaAdapter`, `MessageIdV5`, `MessageV5`, `V5Interop`, `V5ExceptionMappings`, `ScalableStreamConsumer`, `ScalableConsumerClient`, `ScalableTopicProducer`, `StreamConsumerBuilderV5`, `QueueConsumerBuilderV5`, `ProducerBuilderV5`, `V5ReceiveQueue`, `PulsarClientBuilderV5`, `PulsarClientProviderV5`;
+   3. `pulsar-client-original`: `MessageImpl`, `PulsarClientImpl`, `ClientCnx`, `ConnectionPool`, `BinaryProtoLookupService`, `AutoConsumeSchema`, `MultiVersionGenericAvroReader`, `AbstractMultiVersionReader`, `MultiVersionSchemaInfoProvider`, `ConsumerConfigurationData`, `ConsumerImpl` (chunk reassembly and decompression), `ProducerImpl`, `ChunkMessageIdImpl`, `MemoryLimitController`;
+   4. `pulsar-broker`: `SubscriptionCoordinator`, `ConsumerSession`, `ScalableTopicController`, `ScalableTopicService`, `SegmentLayout`, `AutoScalePolicyEvaluator`, `EntryBucketSplits`, `DagWatchSession`, `ServerCnx`;
+   5. `pulsar-common`: `AppendIndexMetadataInterceptor`, `AppendBrokerTimestampMetadataInterceptor`; `pulsar-client-admin-api`: `ScalableTopics`;
+   6. `pulsar-broker-common`: `ServiceConfiguration` (`scalableTopicEntryBucketBudget`, `scalableTopicEntryBucketMaxPerSegment`, `exposingBrokerEntryMetadataToClientEnabled`);
+   7. `org.apache.avro:avro` 1.12.2: `BinaryDecoder`, `ResolvingDecoder`, `FastReaderBuilder`, `GenericDatumReader`, `GenericData`, `SystemLimitException`, `io.parsing.Symbol`, `util.ByteBufferInputStream`; and Pulsar’s `MessageV5`, `MessageImpl`, `AutoConsumeSchema`, `AbstractStructSchema`, `GenericAvroSchema`, `AbstractMultiVersionReader`, `MultiVersionGenericAvroReader` and `GenericAvroReader`.
 2. The `apachepulsar/pulsar:5.0.2` image: `/pulsar/conf/standalone.conf:469`, `/pulsar/conf/broker.conf:906`.
 3. The v5 client docs and migration guide: https://pulsar.apache.org/docs/client-libraries/java-v5/ and https://pulsar.apache.org/docs/client-libraries/java-migrate-to-v5/
