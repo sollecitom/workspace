@@ -112,7 +112,7 @@ Conventions are registered as proper Gradle plugins with IDs:
 
 | Plugin ID | What it does |
 |-----------|-------------|
-| `sollecitom.dependency-update-conventions` | Version catalog updates via littlerobots (PREFER_STABLE) |
+| `sollecitom.dependency-update-conventions` | Version catalog updates via littlerobots (PREFER_STABLE), adopting only releases their repository has published for at least `versionCatalog.minimumReleaseAge` (seven days by default); internal modules are exempt |
 | `sollecitom.minimum-dependency-version-conventions` | Enforce minimum versions for vulnerable dependencies |
 | `sollecitom.test-conventions` | JUnit 5, parallel execution, test reporting |
 | `sollecitom.aggregate-test-metrics-conventions` | Aggregate test metrics across subprojects |
