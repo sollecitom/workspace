@@ -517,8 +517,8 @@ Small single-purpose changes, each ending green with its own build. Heavy jobs g
 | — | Publish pillar | | | |
 | J7 | One change per repo: lattice row 19; modulith row 16; element rows 55 to 61; tools rows 4, 45 and 46 | four repos | one each | swissknife (and pillar) published |
 | J8 | The test sweep (the owner answered yes to question 1), one change per repo (swissknife 152, pillar 16, element 12, lattice 8, modulith 3, examples 1), the compiler telling which sites need the coroutine form. The test sites in the modules F and M rewrite (swissknife messaging-domain, the Pulsar and SQL modules: 47 sites; pillar messaging; the examples repo's Pulsar module) move to J10's re-run. Tests whose claim is that something escapes every catch (a fatal failure rethrown, a cancellation propagated) use assertk's `assertFailure { … }`: the one place an act sits inside an assertion, because capturing it with a catch would be the very thing under test | six repos | one each | J1 published |
-| J9 | `verifyFailurePolicy` and the return-value error level, with tests and canary; ARCHITECTURE.md's “What fails the build” | gradle-plugins | **two** (published convention API, and it decides every repo's build) | nothing: a repo meets the check only when it moves to the new version |
-| J10 | First the inventory again (section 3), each new site its own change, rows 51 and 52 among them in their new homes (Pulsar's step 6 rewrites `PulsarReadinessCheck`, JDBC's step 5 deletes `PostgresReadinessCheck`, so neither is changed in J1), and rows 30 to 32 in theirs (the Pulsar implementation rewrites both `PulsarSchemas.kt` files and `PulsarAdminClientExtensions.kt`, so none is changed in J3), with rows 30 and 31's hostile-input review; the J8 test sites deferred from those modules; then every repo that uses the conventions (the seven here and acme-schema-catalogue) moves to the new gradle-plugins version, and `kotlin-failure-policy` declares the policy | eight repos | one | J9 published; J1 to J8; F's steps 6 to 9 and M's steps 4 and 5 landed |
+| J9 | `verifyFailurePolicy` and the return-value error level, with tests and canary; ARCHITECTURE.md's “What fails the build” | gradle-plugins | **two** (published convention API, and it decides every repo's build) | held: it lands as J10's first step, rebased onto gradle-plugins main and bumped then (note 5) |
+| J10 | First J9 lands, rebased onto gradle-plugins main and bumped at that time; then the inventory again (section 3), each new site its own change, rows 51 and 52 among them in their new homes (Pulsar's step 6 rewrites `PulsarReadinessCheck`, JDBC's step 5 deletes `PostgresReadinessCheck`, so neither is changed in J1), and rows 30 to 32 in theirs (the Pulsar implementation rewrites both `PulsarSchemas.kt` files and `PulsarAdminClientExtensions.kt`, so none is changed in J3), with rows 30 and 31's hostile-input review; the J8 test sites deferred from those modules; then every repo that uses the conventions (the seven here and acme-schema-catalogue) moves to the new gradle-plugins version, and `kotlin-failure-policy` declares the policy | eight repos | one | J9 published; J1 to J8; F's steps 6 to 9 and M's steps 4 and 5 landed |
 
 Notes:
 
@@ -537,6 +537,11 @@ Notes:
 4. **kotlin-extensions re-exports the policy** through `api(projects.kotlinFailurePolicy)`, a named exception to
    build-and-checks rule 1 (lead's decision): once J9 lands nearly every module needs the policy, and kotlin-extensions
    already re-exports kotlinx-coroutines the same way, so its users reach the policy without a declaration each.
+5. **J9 never reaches main before the sites are clean** (lead's decision, after both J9 reviewers). Once a
+   gradle-plugins version is published, the workspace update's `update-internal-catalog-versions.sh` moves every
+   repository onto it, so each would fail its build until its sites are fixed. J9's branch also sits on an older main
+   and reuses a version main has since published. So J9 is held, and lands as J10's first step: rebased onto
+   gradle-plugins main and bumped then, in the same pass that moves the repositories, with their sites already clean.
 
 ## 9. Behaviour kept and changed
 
