@@ -85,7 +85,16 @@ Smaller items, each in its section:
 
 How the work runs (lead's decision, 29 December 2026, after the machine overloaded and the owner had to stop the terminal): one Gradle or Docker job at a time across all agents, run with `--max-workers=2`, beside at most one read-only agent. Other agents share the machine (owner, 29 December 2026), so a heavy job starts only while the one-minute load is below the core count (11), and runs with `--max-workers=1` while the load is high. `fseventsd` was at 99% CPU from the build churn of many parallel worktree builds, amplified by the endpoint scanners.
 
-Status at 28 December 2026, 23:39 GMT: L (Flyway) and A have landed on local main (swissknife 1.0.99, then 1.0.100). Running: C (consumers adopt A), G1/B and H (build logic), G2 (library code), the Pulsar v5 design revision (owner's answers: chunking kept, per-partition order, the PIP-70 broker entry index), and the JDBC switch design. Pushing waits until these changes land (owner, 28 December 2026).
+## Where things stand (29 December 2026, 10:54 GMT)
+
+1. **Landed on local main, nothing pushed:** L (Flyway, swissknife 1.0.99), A (1.0.100), 1.0.101 (Jackson CVEs, log redaction), C (pillar 1.0.68 and the services), G2 (swissknife 1.0.102, pillar 1.0.69), 1.0.103 (plain-log escaping), JDBC rollout steps 1 and 2. The owner pushes after review.
+2. **Running:** G1/B/H's final verification (11 repos; consumers move to swissknife 1.0.103 and pillar 1.0.69 in the same run). Then the lead lands all 11 together and publishes gradle-plugins 1.0.63.
+3. **Ready to land after G1:** swissknife 1.0.104, OpenAPI 3.x only (branch `validator-openapi-3-only`), waiting for its full build.
+4. **Designed, not started (next session):**
+   1. JDBC switch (M): design confirmed by both reviewers (../jdbc-switch-design.md); steps 3 (gradle-plugins role rules), 4 (`sql-postgres-connection`), 5 (`sql-postgres-access`, R2DBC modules deleted, two reviewers) and 6 (element-service).
+   2. Pulsar v5 (F): design fix round pending: fail closed when the safety settings can't be applied, probe and fix the chunk loss on hand-over, abandoned partial messages, the memory bound; plus the owner's decisions (keep the assignment-aware consumer through v5's internal listener, a configurable size limit with 16 MB in tests). Then about 11 implementation steps.
+   3. Item 2 of the overnight mandate: J (failure-policy sweep) and the backlog rows K to K4.
+5. **How the work runs:** one heavy job at a time, started only while the one-minute load is below the core count (11) or below 22 when the owner allows medium CPU; other agents share the machine.
 
 | Change | Contents | Repo | Status |
 |---|---|---|---|
