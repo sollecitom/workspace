@@ -154,7 +154,9 @@ Open at its groups (code-style rule 32): one group per code, swissknife declares
    `HttpFailure.Failed.Unrecognised`, …) keeping the reason name and fields as text, so a caller still handles it by
    code. An unknown code (from a newer major version) reads as `HttpFailure.Unrecognised`, a case of the root, keeping
    `type`, `reason`, `effect` and fields; its effect is the one it was sent, or `may-have-applied` when absent, so a
-   caller never assumes nothing happened.
+   caller never assumes nothing happened. Wherever it appears, an `effect` value the reader doesn't know
+   (`partly-applied` from a newer version, or garbage) reads as `may-have-applied`, like a missing one; on a known
+   reason that contradicts the reason's own effect, so it reads as its group's `Unrecognised` (Reading bodies, item 1).
 3. Pillar's test assertions (`ApiErrorTestAssertions` becomes `HttpFailureAssertions`) read through the same reader.
 4. **Every reason is checked against the catalogue, provably.** Each swissknife-declared reason implements a sealed
    marker, `HttpReason`; the `Unrecognised` cases don't (they carry names nobody declared). swissknife's
@@ -163,6 +165,13 @@ Open at its groups (code-style rule 32): one group per code, swissknife declares
    build. Pillar does the same for its `acme.` reasons under its own marker (`AcmeReason`), and pillar's catalogue
    test iterates both sample lists, validating each written sample against `HttpFailure.json`. Without the marker, a
    new `http.` reason would reach the wire unchecked against the published schema until someone remembered to add it.
+   1. **Where reasons live:** Kotlin requires a sealed type's direct subtypes to be in its module and package, so every
+      `http.` reason lives in `HttpReason`'s package in swissknife web-api-domain, and every `acme.` reason in
+      `AcmeReason`'s package in pillar. A reason declared elsewhere doesn't compile, which is what keeps the marker,
+      and so the completeness test, honest.
+   2. **How the test finds the leaves:** `Class.permittedSubclasses`, walked down to the leaves, not kotlin-reflect's
+      `sealedSubclasses`. The JVM 25 target records a sealed class's permitted subclasses in the class file, and
+      pillar has no kotlin-reflect, so both repos use the same plain-JVM walk with no new dependency.
 5. **`Error.withMessage` is converted, not deleted.** swissknife's `web/api/utils/ErrorUtils.kt` builds a
    `{"message": <English>}` body: no workspace caller, and flawed against rule 14. Its role, building a refusal body
    in the web utilities, is the one K-b needs at every refusal site, so it becomes that builder: it takes an
@@ -228,7 +237,8 @@ Open at its groups (code-style rule 32): one group per code, swissknife declares
    and pillar's `acme.` samples; swissknife's and pillar's completeness tests fail when a reason under `HttpReason` or
    `AcmeReason` has no sample.
 3. An unknown reason reads as its code group's `Unrecognised`, keeping name, effect and fields; an unknown code reads as
-   the root's `Unrecognised`, defaulting a missing effect to `may-have-applied`.
+   the root's `Unrecognised`, defaulting a missing effect to `may-have-applied`; an unknown `effect` value
+   (`partly-applied`, and a non-word) reads as `may-have-applied` too, on an unknown code and on a known reason.
 4. The three mismatches, one test each: a known reason with a contradicting `effect` reads as its group's
    `Unrecognised` with the effect sent; a missing `type` and an explicit `about:blank` both read as the root's
    `Unrecognised` with `type` `about:blank`; a body whose `status` differs from the HTTP status reads as the case its
