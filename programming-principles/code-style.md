@@ -345,3 +345,12 @@ code: production, tests, build logic, scripts. The build refuses what a machine 
     25) and says to split it. No package, and no prefix, belongs to two modules, so a package name says which module
     it comes from. What customers import is the exception: short prefixes that change only when the API changes, never
     when a folder moves.
+
+48. **A blocking call never returns a resource across a point where the caller can be cancelled.** It hands what it
+    acquired (a connection, a statement, a cursor, a file) to an owner whose `finally` already covers it, through one
+    atomic slot that both sides swap. Otherwise a caller cancelled while the call runs throws instead of receiving the
+    result, and nothing ever releases what was acquired:
+    `val c = withContext(io) { pool.connection }; try { … } finally { c.close() }` leaks a connection whenever the
+    cancellation lands during `pool.connection`. Write
+    `val slot = AtomicReference<Connection?>(); try { withContext(io) { slot.set(pool.connection) }; … } finally { slot.getAndSet(null)?.close() }`
+    instead, and test a cancellation at each hand-over.
