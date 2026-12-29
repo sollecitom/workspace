@@ -68,6 +68,9 @@ Workflow invariants:
   badly (Pulsar losing chunked values when a segment moves, a driver option we'd rather not support), pick the
   safe default, document the limit in one line, report it upstream if useful, and move on. Engineering effort goes
   into our own guarantees, never into working around a library.
+- **In our libraries, an API with no caller in the workspace isn't dead code.** swissknife, pillar, lattice and
+  gradle-plugins are libraries: keep a function that is useful even if nothing here calls it, fix it if it's flawed,
+  and report the flaw. Delete only what is flawed beyond fixing or whose concept no longer exists.
 
 ### Key Commands
 
