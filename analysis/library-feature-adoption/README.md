@@ -85,17 +85,19 @@ Smaller items, each in its section:
 
 How the work runs (lead's decision, 29 December 2026, after the machine overloaded and the owner had to stop the terminal): one Gradle or Docker job at a time across all agents, run with `--max-workers=2`, beside at most one read-only agent. Other agents share the machine (owner, 29 December 2026), so a heavy job starts only while the one-minute load is below the core count (11), and runs with `--max-workers=1` while the load is high. `fseventsd` was at 99% CPU from the build churn of many parallel worktree builds, amplified by the endpoint scanners.
 
-## Where things stand (29 December 2026, 20:51 GMT)
+## Where things stand (29 December 2026, 21:51 GMT)
 
 1. **Landed on local main, nothing pushed:** L (Flyway, swissknife 1.0.99), A (1.0.100), 1.0.101 (Jackson CVEs, log redaction), C (pillar 1.0.68 and the services), G2 (swissknife 1.0.102, pillar 1.0.69), 1.0.103 (plain-log escaping), JDBC rollout steps 1 and 2. The owner pushes after review.
 2. **G1/B/H landed** (29 December 2026, review confirmed after three rounds): gradle-plugins 1.0.63 published; swissknife, pillar, both services, examples, tools, lattice, acme-schema-catalogue and workspace on the tested heads, with the consumers on swissknife 1.0.103 and pillar 1.0.69. Every SBOM matches the old snapshot (1,447 audit and 1,218 shipped coordinates), the licence audit is clean. Pillar main carries build-only changes not yet published; they ship with the next pillar release. facts stays on branch `library-adoption-g1` (its main doesn't build: gradle-plugins 1.0.43 is gone from Maven Local).
 3. **Also landed:** swissknife 1.0.104 (OpenAPI 3.x only: the Swagger 2 converter, swagger-core 1.6 and Guava are off the validator's classpath; a Swagger 2 spec is refused), and gradle-plugins 1.0.64, which fixes a regression G1 introduced: the publication gate read the root project's `unspecified` version and refused every publish. swissknife and pillar use 1.0.64; the other repos pick it up through their catalog update. Proposal for the owner: a change that touches publishing runs a real publish in its final check. Kept worktrees: the two `*-jdbc-spike` ones (the switch design cites them) and `facts-g1`.
-4. **Combined landing running (29 December 2026, 20:51 GMT):** one merge per repo, one build each, then the lead publishes gradle-plugins 1.0.66, acme-schema-catalogue, swissknife 1.0.105, pillar 1.0.70 and lattice, and moves every consumer. It carries:
-   1. JDBC switch (M) steps 4–6, all reviewed (step 3 landed as gradle-plugins 1.0.65): URL options pass through, each user states its TLS default, the default transaction begins READ WRITE as Spring did, the pool warm-up goes through HikariCP.
-   2. J (failure-policy sweep): J1–J4, J1b, J1c, the json-utils fix (strict whole numbers, the `1e-N` hang and the non-numeric JWT `exp` closed), J6, J7, J8. J9 (the build check) is held to land with J10, because a published gradle-plugins reaches every repo at the next workspace update. J5 and J10 wait for F and M.
-   3. Pulsar v5 (F) steps 1–4 (messaging domain, topic kinds, topic separators, the ID codec); the schemas step starts once J1 is published. Upstream apache/pulsar#29939 posted.
-   4. Backlog K2, K3, K4. K-b (error codes) is designed and approved, to implement after the landing; K-a (concurrency bound, read deadline) waits on the owner, with the lead recommending dropping it.
-5. **How the work runs:** one heavy job at a time, started only while the one-minute load is below 25 (owner, 29 December 2026: build less, one build at a time, build once at the end of each batch); other agents share the machine.
+4. **Combined landing done (29 December 2026, 21:51 GMT):** published gradle-plugins 1.0.66, acme-schema-catalogue 1.0.22, swissknife 1.0.105, pillar 1.0.70 and lattice 1.0.46; tools, examples, modulith-example and element-service-example on their tested heads; workspace scripts (K3, K4) merged. Every repo built once, both services' image checks green (12 and 17 container tests, Trivy), licence audit clean (0 denied, 59 to review). It carried JDBC steps 4–6, J1–J4, J1b, J1c, json-utils, J6–J8, Pulsar steps 1–4 and K2–K4.
+5. **Running now:**
+   1. Pulsar v5 (F): the schemas step, then steps 6 to 11, with steps 6 to 9 landing together like this one.
+   2. K-b (error codes): implementation, catalogue → swissknife → pillar → services.
+   3. JDBC follow-up: refused tasks fail their caller instead of reading as cancellation, `boundedRead` cancellable on later fetches, a README line on HikariCP's `addBagItem`.
+   4. J: J5 waits on pillar messaging (Pulsar step 7); J9 (the build check) and J10 wait on F's steps 6 to 9.
+   5. Waiting on the owner: K-a (concurrency bound and read deadline); the lead recommends dropping it.
+6. **How the work runs:** one heavy job at a time, started only while the one-minute load is below 25 (owner, 29 December 2026: build less, one build at a time, build once at the end of each batch); other agents share the machine.
 
 | Change | Contents | Repo | Status |
 |---|---|---|---|
