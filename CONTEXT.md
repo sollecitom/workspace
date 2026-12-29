@@ -133,7 +133,7 @@ Conventions are registered as proper Gradle plugins with IDs:
 |-----------|-------------|
 | `sollecitom.dependency-update-conventions` | Version catalog updates via littlerobots (PREFER_STABLE), adopting only releases their repository has published for at least `versionCatalog.minimumReleaseAge` (seven days by default); internal modules are exempt |
 | `sollecitom.minimum-dependency-version-conventions` | Enforce minimum versions for vulnerable dependencies |
-| `sollecitom.platform-alignment-conventions` | `check` fails when a module a platform (BOM) in a classpath manages resolves to another version |
+| `sollecitom.platform-alignment-conventions` | `check` fails when a module a platform (BOM) in a classpath manages resolves to another version, unless a required minimum raised it or another platform names that version (so where two platforms partly overlap, the losing one's family can split unreported) |
 | `sollecitom.test-conventions` | JUnit 5, parallel execution, test reporting |
 | `sollecitom.aggregate-test-metrics-conventions` | Aggregate test metrics across subprojects |
 | `sollecitom.maven-publish-conventions` | Maven publication setup |
