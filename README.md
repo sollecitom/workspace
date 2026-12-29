@@ -154,12 +154,12 @@ Behavior:
 
 How the dependency list is produced, and when it is regenerated:
 
-- `scripts/cyclonedx-init.gradle` applies the CycloneDX Gradle plugin to each repo's build. `cyclonedxDirectBom` runs per project and writes `build/reports/cyclonedx-direct/bom.json`; `cyclonedxBom` runs on the root and merges them into `build/reports/cyclonedx/bom.json`, which `just generate-sbom` produces and the audit reads. The audit takes the jar components; the repo's own projects (a `project_path` qualifier) and components without a jar (platforms, multiplatform roots) are left out.
+- `scripts/cyclonedx-init.gradle` applies the CycloneDX Gradle plugin to each repo's build, for two questions. `cyclonedxBom` (`just generate-sbom`) answers what ships: per-project `cyclonedxDirectBom` tasks read the runtime and compile classpaths and write `build/reports/sbom/direct-cyclonedx.json`, merged at the root into `build/reports/sbom/cyclonedx.json`. `licenseAuditBom` answers what the audit checks: per-project `licenseAuditDirectBom` tasks read the classpaths listed below and are merged into `build/reports/license-audit/cyclonedx/bom.json`, which the audit reads. The audit checks every component except the repo's own projects (a `project_path` qualifier) and components that are only a POM (platforms, multiplatform roots), decoding each purl's percent-encoding.
 - There are two layers of caching:
   1. The audit tool (`tools/modules/license-audit`) hashes every `build.gradle(.kts)`, `settings.gradle(.kts)`, `gradle.properties`, `libs.versions.toml` and `container-versions.properties` in the repo, and only invokes Gradle when that hash changes.
   2. Gradle then reuses its configuration cache, and the plugin's tasks stay up to date while the resolved dependency graphs they declare as inputs are unchanged, so a change in a project's dependencies reruns every project that resolves it.
 - `FORCE_LICENSE_AUDIT=1 just license-audit` reruns the SBOM tasks and parses available POMs again. It can reuse downloaded POM files. The resolver retains parsed decisions only for the duration of the current audit.
-- SBOMs cover standard compile and runtime classpaths for main, test, container service tests and security scans. Missing or malformed component lists fail the audit.
+- The audit's SBOM covers standard compile and runtime classpaths for main, test, container service tests and security scans. Missing or malformed component lists fail the audit.
 
 ### Check Requirements
 

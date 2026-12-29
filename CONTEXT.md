@@ -147,7 +147,7 @@ Docker images built by Jib are scanned for vulnerabilities using Trivy (via Test
 
 `just license-audit` (and `license-audit-compact` in `update-workspace`) checks the external dependencies in the selected configurations against `policy/license-policy.yml`. The full mechanics, including both caching layers, are in README.md under *License Audit*. The rules that matter when changing it:
 
-- The dependency list is the repo's CycloneDX SBOM: `scripts/cyclonedx-init.gradle` applies the CycloneDX Gradle plugin, whose per-project `cyclonedxDirectBom` tasks feed the root `cyclonedxBom`, written to `build/reports/cyclonedx/bom.json`. The audit takes its jar components, leaving out the repo's own projects.
+- The dependency list is the repo's licence audit SBOM: `scripts/cyclonedx-init.gradle` applies the CycloneDX Gradle plugin twice, `cyclonedxBom` for what ships (runtime and compile classpaths, `build/reports/sbom/cyclonedx.json`, `just generate-sbom`) and `licenseAuditBom` for what the audit checks (`build/reports/license-audit/cyclonedx/bom.json`). The audit checks every component except the repo's own projects and POM-only ones.
 - Caching is two-layered. The audit tool fingerprints the repo's build files before invoking Gradle, then Gradle's configuration cache and the plugin's up-to-date checks, which track each resolved graph, skip what is unchanged.
 - Force a re-check with `FORCE_LICENSE_AUDIT=1 just license-audit`, or delete the repo's `build/reports/license-audit/` to bypass the audit's own layer.
 

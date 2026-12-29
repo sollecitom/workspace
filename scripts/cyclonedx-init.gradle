@@ -1,6 +1,9 @@
-// Applies the CycloneDX Gradle plugin to a repo's build. `cyclonedxDirectBom` writes each project's SBOM to
-// build/reports/cyclonedx-direct/bom.json, and `cyclonedxBom` merges them into the root's build/reports/cyclonedx/bom.json,
-// which the licence audit reads. Both work with the configuration cache and are up to date while their inputs are unchanged.
+// Applies the CycloneDX Gradle plugin to a repo's build, twice, for two different questions. Both work with the configuration
+// cache and stay up to date while the dependency graphs they read are unchanged.
+//   cyclonedxBom: the SBOM of what ships, from each project's runtime and compile classpaths (cyclonedxDirectBom), written
+//     to build/reports/sbom/cyclonedx.json at the root and build/reports/sbom/direct-cyclonedx.json in each project.
+//   licenseAuditBom: everything the licence audit checks, adding the test, container-based service test and security scan
+//     classpaths (licenseAuditDirectBom), written to build/reports/license-audit/cyclonedx/bom.json at the root.
 initscript {
     repositories {
         gradlePluginPortal()
@@ -10,10 +13,19 @@ initscript {
     }
 }
 
-// The classpaths whose external dependencies ship or run: main and test, container-based service tests and security scans.
-def auditedConfigurations = [
-    "runtimeClasspath",
-    "compileClasspath",
+// The plugin again, under the licence audit's own task, configuration and report names.
+class LicenseAuditBomPlugin extends org.cyclonedx.gradle.CyclonedxPlugin {
+
+    @javax.inject.Inject
+    LicenseAuditBomPlugin() {
+        super("licenseAuditDirectBom", "licenseAuditDirectBom", "licenseAuditBom", "licenseAuditBom", "reports/license-audit/cyclonedx-direct", "reports/license-audit/cyclonedx")
+    }
+}
+
+// The classpaths whose external dependencies ship.
+def shippedConfigurations = ["runtimeClasspath", "compileClasspath"]
+// The classpaths the licence audit checks: what ships, its tests, container-based service tests and security scans.
+def auditedConfigurations = shippedConfigurations + [
     "testRuntimeClasspath",
     "testCompileClasspath",
     "securityScanCompileClasspath",
@@ -24,9 +36,20 @@ def auditedConfigurations = [
 
 rootProject {
     apply plugin: org.cyclonedx.gradle.CyclonedxPlugin
+    apply plugin: LicenseAuditBomPlugin
+
+    tasks.named("cyclonedxBom", org.cyclonedx.gradle.CyclonedxAggregateTask) {
+        jsonOutput.set(layout.buildDirectory.file("reports/sbom/cyclonedx.json"))
+        xmlOutput.set(layout.buildDirectory.file("reports/sbom/cyclonedx.xml"))
+    }
 
     allprojects {
-        tasks.withType(org.cyclonedx.gradle.CyclonedxDirectTask).configureEach {
+        tasks.named("cyclonedxDirectBom", org.cyclonedx.gradle.CyclonedxDirectTask) {
+            includeConfigs.set(shippedConfigurations)
+            jsonOutput.set(layout.buildDirectory.file("reports/sbom/direct-cyclonedx.json"))
+            xmlOutput.set(layout.buildDirectory.file("reports/sbom/direct-cyclonedx.xml"))
+        }
+        tasks.named("licenseAuditDirectBom", org.cyclonedx.gradle.CyclonedxDirectTask) {
             includeConfigs.set(auditedConfigurations)
         }
     }
