@@ -95,7 +95,7 @@ How the work runs (lead's decision, 29 December 2026, after the machine overload
    2. Pulsar v5 (F): design confirmed by both reviewers and merged (080d23b): chunking off by default, the payload limit defaults to 5 MiB (Pulsar's default broker limit), unused APIs kept, today's 10 initial segments kept; upstream apache/pulsar#29939 posted. Implementation of the steps independent of J started.
    3. J (failure-policy sweep): design confirmed and merged (bd614ba); J1+J1b in their review fix round, J2–J4 committed, J9 and the json-utils fix next; the broad-catch check covers tests (owner). The `…OrFailure` functions are kept and fixed (owner: unused library APIs aren't dead code).
    4. Backlog K to K4: implementation running.
-5. **How the work runs:** at most two heavy jobs at a time, started only while the one-minute load is below 33 (owner raised it, 29 December 2026); other agents share the machine.
+5. **How the work runs:** one heavy job at a time, started only while the one-minute load is below 25 (owner, 29 December 2026: build less, one build at a time, build once at the end of each batch); other agents share the machine.
 
 | Change | Contents | Repo | Status |
 |---|---|---|---|
