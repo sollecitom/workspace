@@ -28,6 +28,10 @@ base_image_gradle_backup=""
 base_image_update_skip_reason=""
 # A base image digest is pinned only once Docker Hub has carried it this long, so a malicious release can be found and pulled before we pin it.
 readonly minimum_base_image_age_days=7
+# Per service repo: every base image digest seen for each tag, with when Docker Hub first carried it.
+readonly base_image_digests_file_name="base-image-digests.txt"
+# Digests that may be pinned before the minimum release age, each until a date (format in the file).
+readonly release_age_overrides_file="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)/policy/release-age-overrides.txt"
 
 cleanup() {
     cd "$start_dir"
@@ -282,49 +286,127 @@ resolve_image_reference() {
     printf '%s:%s@%s\n' "$repository" "$tag" "$digest"
 }
 
-# When Docker Hub last pushed the tag (epoch seconds) and the index digest it pushed, separated by a tab. Prints nothing
-# when Docker Hub gives no push time.
-docker_hub_tag_push() {
+# A time as ISO 8601 in UTC, the same with GNU and BSD tools.
+iso_time() {
+    jq -rn --argjson seconds "$1" '$seconds | todate'
+}
+
+# When Docker Hub pushed the tag's current digest (epoch seconds), if that digest is the given one; nothing otherwise.
+docker_hub_push_epoch_seconds() {
     local repository="$1"
     local tag="$2"
+    local digest="$3"
+    local tag_json
 
-    curl -fsSL "https://hub.docker.com/v2/repositories/$(docker_hub_repository_path "$repository")/tags/${tag}" 2>/dev/null \
-        | jq -r 'try ([(.tag_last_pushed | sub("\\.[0-9]+Z$"; "Z") | fromdateiso8601 | tostring), .digest] | @tsv) catch empty' 2>/dev/null || true
+    tag_json=$(curl -fsSL "https://hub.docker.com/v2/repositories/$(docker_hub_repository_path "$repository")/tags/${tag}" 2>/dev/null) || return 0
+    printf '%s\n' "$tag_json" \
+        | jq -r --arg digest "$digest" 'try (select(.digest == $digest) | .tag_last_pushed | sub("\\.[0-9]+Z$"; "Z") | fromdateiso8601 | floor | tostring) catch empty' 2>/dev/null || true
 }
 
-utc_time() {
-    date -u -r "$1" '+%Y-%m-%d %H:%M UTC'
+# Each digest recorded for a tag in a repo's base image digests file, as "digest first-carried-epoch-seconds".
+# Fails on a malformed line, so a damaged record never decides what is pinned.
+recorded_base_image_digests() {
+    local file="$1"
+    local tag="$2"
+    local line_tag digest first_carried rest
+
+    [ -f "$file" ] || return 0
+    while read -r line_tag digest first_carried rest; do
+        case "$line_tag" in ''|'#'*) continue ;; esac
+        if ! [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ && "$first_carried" =~ ^[0-9]+$ ]]; then
+            echo "Malformed line in $file: $line_tag $digest $first_carried $rest" >&2
+            return 1
+        fi
+        if [ "$line_tag" = "$tag" ]; then
+            printf '%s %s\n' "$digest" "$first_carried"
+        fi
+    done < "$file"
 }
 
-# The reference to pin for a tag: its current digest once Docker Hub has carried that digest for the minimum age, otherwise
-# the reference already pinned. A rebuilt image under the same tag is a new publication too, and Docker Hub's push time
-# belongs to the tag's current digest, so a rebuild restarts the wait. Prints each image held back on stderr.
+record_base_image_digest() {
+    local file="$1"
+    local tag="$2"
+    local digest="$3"
+    local first_carried="$4"
+
+    if [ ! -f "$file" ]; then
+        printf '%s\n' "# Every base image digest seen for each tag, with when Docker Hub first carried it (epoch seconds, then UTC)." \
+            "# Written by the workspace update; the newest digest carried for the minimum release age is the one pinned." > "$file"
+    fi
+    printf '%s %s %s %s\n' "$tag" "$digest" "$first_carried" "$(iso_time "$first_carried")" >> "$file"
+}
+
+# The reason of an unexpired override letting a digest be pinned before the minimum release age; nothing when none applies.
+# An expired override is reported and ignored; a malformed line fails, so a damaged override never pins anything.
+active_release_age_override() {
+    local image="$1"
+    local digest="$2"
+    local today
+    local kind line_image line_digest until reason
+
+    [ -f "$release_age_overrides_file" ] || return 0
+    today=$(date -u +%F)
+    while read -r kind line_image line_digest until reason; do
+        case "$kind" in ''|'#'*) continue ;; esac
+        if ! [[ "$kind" = image && "$line_digest" =~ ^sha256:[0-9a-f]{64}$ && "$until" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}$ && -n "$reason" ]]; then
+            echo "Malformed line in $release_age_overrides_file: $kind $line_image $line_digest $until $reason" >&2
+            return 1
+        fi
+        [ "$line_image" = "$image" ] && [ "$line_digest" = "$digest" ] || continue
+        if [[ "$today" > "$until" ]]; then
+            echo "Release age override for ${image}@${digest} expired on ${until}; remove it from $release_age_overrides_file" >&2
+        else
+            printf '%s\n' "$reason"
+        fi
+    done < "$release_age_overrides_file"
+}
+
+# The reference to pin for a tag: the newest digest Docker Hub first carried at least the minimum release age ago, or one
+# an unexpired override allows; otherwise the reference already pinned. The tag's current digest is recorded on first
+# sight, with Docker Hub's push time when it reports one for that digest, or now. Prints each digest held back on stderr.
 adoptable_image_reference() {
     local repository="$1"
     local tag="$2"
     local pinned="$3"
-    local reference
-    local push
-    local pushed
-    local adoptable_until
+    local state_file="$PWD/$base_image_digests_file_name"
+    local reference digest pushed now adoptable_until recorded
+    local candidate first_carried override chosen="" chosen_first_carried=-1
 
-    reference=$(resolve_image_reference "$repository" "$tag")
-    if [ "$reference" = "$pinned" ]; then
-        printf '%s\n' "$reference"
-        return 0
+    reference=$(resolve_image_reference "$repository" "$tag") || exit 1
+    digest="${reference##*@}"
+    now=$(date -u +%s)
+    recorded=$(recorded_base_image_digests "$state_file" "$tag") || exit 1
+    if ! printf '%s\n' "$recorded" | awk -v digest="$digest" '$1 == digest { found = 1 } END { exit !found }'; then
+        pushed=$(docker_hub_push_epoch_seconds "$repository" "$tag" "$digest")
+        if ! [[ "$pushed" =~ ^[0-9]+$ ]]; then
+            pushed="$now"
+        fi
+        record_base_image_digest "$state_file" "$tag" "$digest" "$pushed"
+        recorded=$(recorded_base_image_digests "$state_file" "$tag") || exit 1
     fi
 
-    push=$(docker_hub_tag_push "$repository" "$tag")
-    pushed="${push%%$'\t'*}"
-    adoptable_until=$(( $(date -u +%s) - minimum_base_image_age_days * 24 * 60 * 60 ))
-    if [ -z "$push" ] || [ "${push##*$'\t'}" != "${reference##*@}" ]; then
-        echo "Holding back Java image ${reference} (Docker Hub gives no push time for that digest, so its age is unknown)" >&2
-        printf '%s\n' "$pinned"
-    elif [ "$pushed" -gt "$adoptable_until" ]; then
-        echo "Holding back Java image ${reference} until $(utc_time $(( pushed + minimum_base_image_age_days * 24 * 60 * 60 ))) (pushed $(utc_time "$pushed"); minimum release age ${minimum_base_image_age_days} days)" >&2
-        printf '%s\n' "$pinned"
+    adoptable_until=$(( now - minimum_base_image_age_days * 24 * 60 * 60 ))
+    while read -r candidate first_carried; do
+        [ -n "$candidate" ] || continue
+        override=$(active_release_age_override "${repository}:${tag}" "$candidate") || exit 1
+        # Adoption is the one explicit branch: a digest is a candidate only when old enough or overridden.
+        if [ "$first_carried" -le "$adoptable_until" ] || [ -n "$override" ]; then
+            if [ -n "$override" ] && [ "$first_carried" -gt "$adoptable_until" ]; then
+                echo "Allowing Java image ${repository}:${tag}@${candidate} before its minimum release age: ${override}" >&2
+            fi
+            if [ "$first_carried" -gt "$chosen_first_carried" ]; then
+                chosen="$candidate"
+                chosen_first_carried="$first_carried"
+            fi
+        else
+            echo "Holding back Java image ${repository}:${tag}@${candidate} until $(iso_time $(( first_carried + minimum_base_image_age_days * 24 * 60 * 60 ))) (first carried $(iso_time "$first_carried"); minimum release age ${minimum_base_image_age_days} days)" >&2
+        fi
+    done <<< "$recorded"
+
+    if [ -n "$chosen" ]; then
+        printf '%s:%s@%s\n' "$repository" "$tag" "$chosen"
     else
-        printf '%s\n' "$reference"
+        printf '%s\n' "$pinned"
     fi
 }
 
@@ -405,7 +487,7 @@ prepare_base_image_policy() {
     fi
 
     base_image_candidate_tag="$target_tag"
-    base_image_candidate_param=$(adoptable_image_reference "$base_image_repository" "$target_tag" "$base_image_current_param")
+    base_image_candidate_param=$(adoptable_image_reference "$base_image_repository" "$target_tag" "$base_image_current_param") || exit 1
     base_image_properties="$PWD/gradle.properties"
     if [ -n "$base_image_candidate_param" ]; then
         set_property_value "$base_image_properties" dockerBaseImageParam "$base_image_candidate_param"
@@ -422,7 +504,7 @@ prepare_base_image_policy() {
             exit 1
         fi
         base_image_fallback_tag="$fallback_tag"
-        base_image_fallback_param=$(adoptable_image_reference "$base_image_repository" "$fallback_tag" "$base_image_current_param")
+        base_image_fallback_param=$(adoptable_image_reference "$base_image_repository" "$fallback_tag" "$base_image_current_param") || exit 1
     fi
 }
 

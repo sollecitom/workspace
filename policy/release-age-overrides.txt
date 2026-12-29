@@ -1,0 +1,10 @@
+# Java base image digests the workspace update may pin before they have been carried for the minimum release age, until a date.
+# One override per line: kind image digest until reason
+#   kind     only `image` for now (the services' Java base image)
+#   image    repository:tag, as in the services' dockerBaseImageParam
+#   digest   the image index digest to allow, sha256:…
+#   until    last day the override applies (YYYY-MM-DD); afterwards it is reported and ignored
+#   reason   free text, required
+#
+# Example:
+# image eclipse-temurin:25-jre-ubi10-minimal sha256:83294cb6709f96553833aec5bdf60057860d034e47c3ded4edf183bdd142508a 2027-01-15 CVE-2027-0001 fix in the base OS

@@ -62,6 +62,7 @@ Everything `build-workspace` does, plus:
 The maintenance pass. Everything `build-workspace` does, plus:
 
 - updates external dependency versions, container images, and Gradle wrappers, adopting a new release only once its registry has published it for at least seven days (each update prints the releases it holds back and until when)
+- to pin a Java base image digest before it is seven days old (an urgent base-OS fix, say), add a line to `policy/release-age-overrides.txt`: `image eclipse-temurin:25-jre-ubi10-minimal sha256:… 2027-01-15 reason`. It applies until the date; afterwards it is reported and ignored. Malformed lines fail the run.
 - runs compact license audits for each repo
 - runs each repo's cleanup policy at the end
 
