@@ -105,10 +105,10 @@ fun Throwable.addSuppressedFailureOf(step: () -> Unit)
 
 // FailureDescriptions.kt
 
-/** What this failure says about itself: its message, or its class name when it has none. Reading it runs the thrower's code, so anything that read throws, a stack overflow included, gives the class name instead. Never throws. */
+/** What this failure says about itself: its message, or its class name when it has none or a blank one. Reading it runs the thrower's code, so anything that read throws, a stack overflow included, gives the class name instead, and an interruption it throws sets the thread's flag again. Never throws. */
 fun Throwable.description(): String
 
-/** This failure's stack trace as text. If printing it throws (a recursing message, a chain of causes too deep to print), it gives the class name and this failure's own frames, read inside the same containment; if reading the frames throws too, the class name alone. Never throws. */
+/** This failure's stack trace as text. If printing it throws (a recursing message, a chain of causes too deep to print), it gives the class name and this failure's own frames, read inside the same containment; if reading the frames throws too, the class name alone. An interruption either read throws sets the thread's flag again. Never throws. */
 fun Throwable.stackTraceText(): String
 ```
 
@@ -506,6 +506,7 @@ Small single-purpose changes, each ending green with its own build. Heavy jobs g
 |---|---|---|---|---|
 | J1 | The `kotlin-failure-policy` module, with `catchingFailures` and its tests moved into it and kotlin-extensions exposing it through `api`; the policy family (section 2) with its tests and `@file:MustUseReturnValues`; its swissknife users rows 2, 3, 17 and 48 to 50 (rows 51 and 52 move to J10); a short failure-policy section in swissknife's README | swissknife | **two** (published API, concurrency) | nothing |
 | J1b | `Throwable.causes` keeps its seen set by identity, not equality, since equality runs the thrower's code | swissknife | one | J1 |
+| J1c | `Throwable.causes` reads each cause through `catchingFailures`, since `getCause()` runs the thrower's code: a cause that can't be read ends the chain | swissknife | one | J1b |
 | J2 | Both log formats read failures through the helpers; the escaping of section 5 for the message and the stack trace; `ProcessHalter`; the swissknife `.message` lines and `TrivyImageScanner.kt:209–210` | swissknife | one | J1 |
 | J3 | The blocking sweep without API change: rows 5 to 15, 25 to 40, 47, and `AvroSerializationUtils.kt:26` | swissknife | one, **plus a hostile-input review** of rows 5 to 12, 30 and 31 | J1 |
 | J4 | The four `…OrFailure` functions in correlation-core-domain without their catch (section 4; `keyOrFailure` waits for J10, as messaging is in flight); add `ResourceLoader.resolveOrNull` and use it (row 18) | swissknife | **two** (published API) | J1 |
@@ -558,6 +559,7 @@ says.
 6. **Two `…OrNull` answers** stop hiding a real failure (rows 18, 19).
 7. **Five `…OrFailure` functions no longer catch broadly**, with every recoverable outcome kept (section 4).
 8. **The build** refuses new broad catches and dropped policy results.
+9. **An unreadable cause ends the chain instead of throwing** in `Throwable.causes` (J1c).
 
 ## 10. Risks and opportunities, ranked
 
@@ -685,7 +687,7 @@ swissknife's readiness check. As the owner answered yes to question 1, each `run
 | swissknife/modules/http4k/utils/…/ResponseExtensionsTests.kt | 1 | 41 |
 | swissknife/modules/json/parsing/…/JsonParsingTests.kt | 7 | 35, 76, 117, 125, 151, 178, 202 |
 | swissknife/modules/json/utils/…/JsonExtensionsTests.kt | 4 | 454, 464, 474, 484 |
-| swissknife/modules/kotlin/extensions/…/CatchingFailuresTests.kt | 2 | 56, 64 |
+| swissknife/modules/kotlin/failure-policy/…/CatchingFailuresTests.kt | 2 | 56, 64 (J8: `assertFailure`) |
 | swissknife/modules/kotlin/extensions/…/DeferredExtensionsTests.kt | 1 | 25 |
 | swissknife/modules/kotlin/extensions/…/FlowChunkingExtensionsTests.kt | 1 | 105 |
 | swissknife/modules/kotlin/extensions/…/NumberExtensionsTests.kt | 1 | 23 |
