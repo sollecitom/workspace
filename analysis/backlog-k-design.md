@@ -1,6 +1,6 @@
 # Backlog K: bounded request concurrency, a read deadline, and errors as codes with parameters
 
-> Written 29 December 2026 for review before any code; revised the same day for the first review. Two independent
+> Written 29 December 2026 for review before any code; revised the same day for the first and second reviews. Two independent
 > changes. K-b changes what clients receive when a request is refused, and goes ahead. K-a, which bounds what every
 > request together can hold, is **pending the owner's decision**: the lead recommends dropping it, since its gains
 > aren't strictly better (503s under bursts, a database stall blocking unrelated endpoints, 408s for slow uploads). Its
@@ -17,8 +17,9 @@
    reset on every byte). A sender that sends one byte every 29 seconds holds its buffer, its thread and, once K-a
    exists, its slot, indefinitely.
 3. **Errors.** Three shapes reach clients today:
-   1. infrastructure refusals (400 lens failures, 408, 413, 415, 500) as `text/plain` English sentences
-      (`RequestBodySizeLimit`, pillar's `plainTextRefusal`, `CatchAndLogErrorsRequestFilter`);
+   1. infrastructure refusals (400 lens failures, 408, 413, 500) as `text/plain` English sentences
+      (`RequestBodySizeLimit`, pillar's `plainTextRefusal`, `CatchAndLogErrorsRequestFilter`), and the 415 for an
+      unsupported content type with an empty body (http4k's `CatchLensFailure`);
    2. `ApiError` as JSON `{ "message": "<English>", "code": "<ULID>" }` for 403 and 422 (pillar
       `RoutingExtensions.apiError`, schema `acme/common/web/api/ApiError.json`);
    3. domain outcomes inside 200 bodies (`"type": "compliance-plan-not-found-error", "is-error": true`), which already
@@ -110,10 +111,29 @@ never `0`.
    transport refusals, `acme.` for pillar's company conventions). Reasons are added freely.
 3. `effect` is whether anything changed. Every refusal before a handler ran is `not-applied`; a 500 is
    `may-have-applied`.
-4. The remaining members are the reason's properties. **Kebab-case, recorded as a choice:** every other JSON field the
-   services exchange is kebab-case (`continuation-token`, `inclusive-minimum-state`), and RFC 9457's own members
+4. The remaining members are the reason's properties. **Kebab-case** (decision record below): every other JSON field
+   the services exchange is kebab-case (`continuation-token`, `inclusive-minimum-state`), and RFC 9457's own members
    (`type`, `status`) are single words, so nothing clashes; camelCase would make error bodies the one exception.
 5. No English. Clients word it; `curl` users read `type` and `reason`. (Question 3 below.)
+
+### Reading bodies that don't match the model
+
+Each case below has its own test in swissknife's serde tests (Tests, item 4).
+
+1. **A known reason with a contradicting `effect`** (say `http.request-body-too-large` sent with `may-have-applied`):
+   reads as its code group's `Unrecognised`, keeping the reason name, the fields and the effect it was sent. The
+   server that answered is the authority on what happened (a newer version may raise the reason later in the
+   request), and a typed case can't hold an effect other than its own, so the reader neither invents a fact nor drops
+   one.
+2. **Missing `type`, or `about:blank`:** RFC 9457 §3.1.1 says a missing `type` means `about:blank`, a problem with no
+   meaning beyond the HTTP status. Without a code there is nothing to switch on, so it reads as the root's
+   `HttpFailure.Unrecognised` with `type` `about:blank`, keeping any `reason` and fields, its effect the one sent or
+   `may-have-applied` when absent. This is also what a body from a proxy or another framework reads as.
+3. **`status` disagreeing with the HTTP status:** RFC 9457 §3.1.2 makes `status` advisory and lets consumers use it to
+   recover the original status after an intermediary changed it (a proxy turning a 413 into a 502). The case comes
+   from `type` and `reason`, never from either status, so a mismatch never makes a body unreadable; the HTTP status is
+   kept as received beside the failure. Our own servers never send a mismatch: `HttpFailureAssertions` fails a test
+   whose body `status` differs from the HTTP status (Tests, item 5).
 
 ### Model
 
@@ -136,6 +156,20 @@ Open at its groups (code-style rule 32): one group per code, swissknife declares
    `type`, `reason`, `effect` and fields; its effect is the one it was sent, or `may-have-applied` when absent, so a
    caller never assumes nothing happened.
 3. Pillar's test assertions (`ApiErrorTestAssertions` becomes `HttpFailureAssertions`) read through the same reader.
+4. **Every reason is checked against the catalogue, provably.** Each swissknife-declared reason implements a sealed
+   marker, `HttpReason`; the `Unrecognised` cases don't (they carry names nobody declared). swissknife's
+   web-api-domain test fixtures publish one sample per `http.` reason, and a swissknife test fails when the leaf
+   subclasses of `HttpReason` and the samples' classes differ, so a reason added without a sample breaks swissknife's
+   build. Pillar does the same for its `acme.` reasons under its own marker (`AcmeReason`), and pillar's catalogue
+   test iterates both sample lists, validating each written sample against `HttpFailure.json`. Without the marker, a
+   new `http.` reason would reach the wire unchecked against the published schema until someone remembered to add it.
+5. **`Error.withMessage` is converted, not deleted.** swissknife's `web/api/utils/ErrorUtils.kt` builds a
+   `{"message": <English>}` body: no workspace caller, and flawed against rule 14. Its role, building a refusal body
+   in the web utilities, is the one K-b needs at every refusal site, so it becomes that builder: it takes an
+   `HttpFailure` instead of a sentence and answers the HTTP response (status from the failure, `application/problem+json`,
+   body written by the serde, so there is one writer). It is renamed to `Response.failure(failure)` in
+   `HttpFailureResponses.kt`, because `Error` clashes with `kotlin.Error` at every call site, and every row of the table
+   below answers through it.
 
 ### Every refusal site
 
@@ -148,7 +182,7 @@ Open at its groups (code-style rule 32): one group per code, swissknife declares
 | pillar `GunZipWithinLimit`, decompressed over the limit | 413 | plain text | `http.request-body-too-large` (`maximum-size-in-bytes`) |
 | pillar `GunZipWithinLimit`, not one gzip member | 400 | plain text | `http.request-body-not-gzip` |
 | pillar `LensFailureResponses` (lens refused) | 400 | plain text | `http.invalid-request` (`failures`) |
-| http4k `CatchLensFailure`, unsupported content type | 415 | http4k's | `http.unsupported-media-type` |
+| pillar `catchLensFailuresAsBadRequests`, unsupported content type (today http4k's `CatchLensFailure` answers it) | 415 | empty body | `http.unsupported-media-type` |
 | pillar `GatewayInfoContextParsingFilter` | 400 | plain text | `acme.invalid-invocation-context` |
 | pillar gateway `GatewayInvocationContextFilter` | 400 | plain text | `acme.invalid-invocation-context` |
 | pillar `RoutingExtensions`, authenticated access required | 422 | `ApiError` | `acme.authenticated-access-required` |
@@ -161,16 +195,25 @@ Open at its groups (code-style rule 32): one group per code, swissknife declares
 1. Domain outcomes inside 200 bodies (`"is-error": true`): results the operation defines, not refusals.
 2. http4k's 404 for an unknown route and 405 for an unknown method: no body today, and the OpenAPI contract already
    says which routes exist; adding a body is a separate, small change if a client needs one.
-3. The health, metrics and OpenAPI endpoints: operator-facing, outside the API contract.
+3. The success bodies of the health, metrics and OpenAPI (`/api`) endpoints: operator-facing, outside the API
+   contract. Their refusals go through the same filters and change shape like every other.
 4. Pulsar and NATS failures: messaging, not HTTP.
+5. The errors Jetty writes itself: a malformed request (400), a URI too long (414), headers too large (431), and the
+   503 while it shuts down gracefully. Jetty answers them before http4k runs, so no filter of ours sees them;
+   changing them means a Jetty error handler, a separate change if a client needs one.
 
 ### What changes where
 
-1. swissknife: the model and serde; `RequestBodySizeLimit`, `CatchAndLogErrorsRequestFilter` and K-a's 503 answer
+1. swissknife: the model, the serde, the `HttpReason` marker and its samples in the test fixtures; `Error.withMessage`
+   converted to `Response.failure`; `RequestBodySizeLimit`, `CatchAndLogErrorsRequestFilter` and K-a's 503 answer
    with it.
 2. pillar: `plainTextRefusal` and `LensFailureResponses` become typed failures; `ApiError` and `ErrorCode` (ULIDs and
    English messages) are replaced by `acme.authenticated-access-required`, `acme.unauthenticated-access-required` and
    `acme.customer-required`. No shims: nothing outside the workspace reads them (CONTEXT.md).
+   `catchLensFailuresAsBadRequests` stops wrapping http4k's `CatchLensFailure`, which answers an unsupported content
+   type with 415 and an empty body before its failure function runs; pillar's own filter catches the `LensFailure`
+   and answers both cases, the 400 and the 415, through `Response.failure`. The `AcmeReason` marker and its samples,
+   and the catalogue test iterating both sample lists.
 3. acme-schema-catalogue: `ApiError.json` becomes `HttpFailure.json`, one schema with the common members and
    `additionalProperties` open for each reason's facts, plus one schema per reason the specs reference.
 4. modulith-example and element-service-example: every `BadRequest`, `RequestTimeout`, `ContentTooLarge`,
@@ -181,12 +224,20 @@ Open at its groups (code-style rule 32): one group per code, swissknife declares
 
 1. Each reason, written and read back, keeps its name, code, effect and facts, one case per reason (wire names pinned
    exactly: they are promised).
-2. Each reason validates against the catalogue's schema (pillar's serde tests).
+2. Each reason validates against the catalogue's schema: pillar's catalogue test iterates swissknife's `http.` samples
+   and pillar's `acme.` samples; swissknife's and pillar's completeness tests fail when a reason under `HttpReason` or
+   `AcmeReason` has no sample.
 3. An unknown reason reads as its code group's `Unrecognised`, keeping name, effect and fields; an unknown code reads as
    the root's `Unrecognised`, defaulting a missing effect to `may-have-applied`.
-4. Each refusal site in the table answers its typed failure, through the service's HTTP API, checked by the contract
-   tests against the specs.
-5. No refusal body repeats request content (the lens failure keeps only lens metadata, as today).
+4. The three mismatches, one test each: a known reason with a contradicting `effect` reads as its group's
+   `Unrecognised` with the effect sent; a missing `type` and an explicit `about:blank` both read as the root's
+   `Unrecognised` with `type` `about:blank`; a body whose `status` differs from the HTTP status reads as the case its
+   `type` and `reason` name, with the HTTP status kept as received.
+5. Each refusal site in the table answers its typed failure, through the service's HTTP API, checked by the contract
+   tests against the specs, with the body's `status` equal to the HTTP status. The 415 test sends an unsupported
+   content type and fails today on the empty body.
+6. `Response.failure` answers the failure's status, `application/problem+json` and the serde's body.
+7. No refusal body repeats request content (the lens failure keeps only lens metadata, as today).
 
 ### Behaviour changes
 
@@ -201,12 +252,30 @@ and its facts, in any language; nothing outside the workspace parses today's sen
    **or our own media type**.
 3. **No English in error bodies** (recommended, rule 14) **or a `title` beside the code for humans reading raw
    responses**.
-4. **Split K-b's acme-schema-catalogue part out** if the owner wants the schema published first; otherwise one batch
-   across five repos.
+
+## Decision records
+
+Entries for the project's decision records when K-b lands.
+
+1. **Kebab-case extension members, departing from a SHOULD.** RFC 9457 §4 says extension member names SHOULD use only
+   letters, digits and `_`, so that they can be serialised in formats other than JSON. That SHOULD exists for the XML
+   form (Appendix B), which we don't serve; we serve `application/problem+json` only. Kebab-case keeps error bodies
+   consistent with every other field the services exchange. Revisit if we ever serve `application/problem+xml`.
+2. **`type` is `/problems/<code>`, which resolves to nothing served.** Accepted: clients switch on the value, never
+   fetch it. RFC 9457 §3.1.1 recommends absolute URIs, and a full path when a relative one is used, which this is.
+   The alternative is an absolute URI under a domain we own (say `https://problems.<domain>/<code>`); it costs a
+   domain choice nobody needs today, and switching to it is a major-version change of `type`.
 
 ## Order and reviews
 
-1. K-b now: swissknife (model, serde), pillar (reasons, refusals, serde tests against the catalogue),
-   acme-schema-catalogue, both services. Two reviewers (wire format); one hostile-input review of the reader.
+1. K-b now, landing in this order, each step one change:
+   1. acme-schema-catalogue: adds `HttpFailure.json` and the per-reason schemas and removes `ApiError.json`, in one
+      version. Nothing breaks: pillar still pins the previous catalogue version.
+   2. swissknife: the model, serde, `HttpReason` and its samples, `Response.failure`, and its own refusal sites.
+   3. pillar: the switching change, bumping both the catalogue and swissknife versions, with its reasons, its refusals,
+      the 415 filter and the catalogue test.
+   4. modulith-example and element-service-example: specs, examples and contract tests.
+
+   Two reviewers (wire format); one hostile-input review of the reader.
 2. K-a only if the owner says yes, after K-b, adding `http.server-busy` and the 503 and 408 declarations. Two reviewers
    (concurrency).
