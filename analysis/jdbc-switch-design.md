@@ -208,7 +208,7 @@ interface SqlOperations {
 interface SqlClient : SqlOperations {
 
     /** Runs [action] in one transaction: committed when it returns; rolled back when it throws or is cancelled. A call inside another transaction of this client joins it, unless it asks for a higher isolation level or a write inside a read-only transaction. */
-    suspend fun <RESULT> inTransaction(definition: TransactionDefinition = TransactionDefinition.serverDefault, action: suspend SqlTransaction.() -> RESULT): RESULT
+    suspend fun <RESULT> inTransaction(definition: TransactionDefinition = TransactionDefinition.default, action: suspend SqlTransaction.() -> RESULT): RESULT
 
     /** Runs [action] with one connection, in autocommit, for this client's calls inside it. Inside a transaction it joins it. A transaction inside it uses the held connection; while that transaction runs, calls from this scope fail with [ConnectionHeldByTransaction], and autocommit is restored when it ends. */
     suspend fun <RESULT> withConnection(action: suspend () -> RESULT): RESULT
@@ -261,8 +261,8 @@ fun interface RowParser<out ROW> {
    2. Inside a transaction it says any change is part of the open transaction.
 5. **`TransactionDefinition(isolation, access)`.**
    1. `isolation` is `Isolation.ServerDefault` or one of Postgres’s four levels.
-   2. `access` is `Access.ServerDefault`, `Access.ReadWrite` or `Access.ReadOnly`.
-   3. Server-default parts send nothing: `serverDefault` is both server defaults, a plain `BEGIN`, as Spring sends today. `readWrite` is `ServerDefault` isolation with an explicit `Access.ReadWrite` (`SET TRANSACTION READ WRITE`). Explicit parts are sent with `SET TRANSACTION` at `BEGIN`.
+   2. `access` is `Access.ServerDefault`, `Access.ReadWrite`, `Access.ReadOnly` or `Access.ReadWriteUnlessJoining`. The last sends `READ WRITE` like `ReadWrite` and differs only when joining: a call carrying it joins an outer transaction whatever that one's access is, as Spring did.
+   3. `default` (the default of `inTransaction`) is `ServerDefault` isolation with `ReadWriteUnlessJoining`: `BEGIN READ WRITE`, as Spring sent for every default transaction. Server-default parts send nothing: `serverDefault` is both server defaults, a plain `BEGIN`. `readWrite` is `ServerDefault` isolation with an explicit `Access.ReadWrite` (`SET TRANSACTION READ WRITE`). Explicit parts are sent with `SET TRANSACTION` at `BEGIN`.
    4. `snapshotRead` is `REPEATABLE_READ` and `ReadOnly`.
    5. For joining, the levels rank `READ_UNCOMMITTED` = `READ_COMMITTED` < `REPEATABLE_READ` < `SERIALIZABLE` (Postgres runs the first as the second), and `ReadOnly` asks for less than `ReadWrite`. A server-default outer part is resolved as in “Decisions this design takes”, item 7.
 6. **Failures callers see:**
@@ -303,7 +303,7 @@ fun interface RowParser<out ROW> {
 
 ### Every pgjdbc option, classified
 
-> **Default transaction (29 December 2026, change 5 review):** `inTransaction {}` defaults to `TransactionDefinition.readWrite`, because Spring sent `BEGIN READ WRITE` for every default transaction (it passes `isReadOnly()` as a plain boolean and r2dbc-postgresql appends it); `serverDefault` (a plain `BEGIN`) stays an explicit choice. The pool warm-up raises HikariCP’s minimum idle instead of holding connections.
+> **Default transaction (29 December 2026, change 5 review):** `inTransaction {}` defaults to `TransactionDefinition.default` (it begins `READ WRITE`, and a defaulted inner call joins without the access check), because Spring sent `BEGIN READ WRITE` for every default transaction (it passes `isReadOnly()` as a plain boolean and r2dbc-postgresql appends it); `serverDefault` (a plain `BEGIN`) stays an explicit choice. The pool warm-up raises HikariCP’s minimum idle instead of holding connections.
 
 > **Superseded (29 December 2026, owner’s correction: a library’s flaws get a safe default and one line of docs, not mechanisms).** URL options pass through to pgjdbc for every user; the classification below is kept as background only. Every user refuses: `connectTimeout`, `socketTimeout` and `loginTimeout` (the timeout model sets them from the three connection keys); `connectExecutor` and `connectExecutorArg` (connections open on virtual threads); `PGHOST`, `PGPORT`, `PGDBNAME` and `host`, `port`, `dbname` in any spelling (they would override the URL’s host part); and user information in the URL (pgjdbc reads it as part of the host). The client adds its own refusals in change 5: `logServerErrorDetail`, `readOnly` and `readOnlyMode`, and `statement_timeout` and `idle_in_transaction_session_timeout` inside `options`. Accepted as pgjdbc reads them: `user` and `password` in the query (the configured credentials win), an empty `ssl=` (verify-full), an `ApplicationName` over 63 bytes (Postgres keeps the first 63, documented).
 
