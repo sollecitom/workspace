@@ -303,6 +303,8 @@ fun interface RowParser<out ROW> {
 
 ### Every pgjdbc option, classified
 
+> **Default transaction (29 December 2026, change 5 review):** `inTransaction {}` defaults to `TransactionDefinition.readWrite`, because Spring sent `BEGIN READ WRITE` for every default transaction (it passes `isReadOnly()` as a plain boolean and r2dbc-postgresql appends it); `serverDefault` (a plain `BEGIN`) stays an explicit choice. The pool warm-up raises HikariCP’s minimum idle instead of holding connections.
+
 > **Superseded (29 December 2026, owner’s correction: a library’s flaws get a safe default and one line of docs, not mechanisms).** URL options pass through to pgjdbc for every user; the classification below is kept as background only. Every user refuses: `connectTimeout`, `socketTimeout` and `loginTimeout` (the timeout model sets them from the three connection keys); `connectExecutor` and `connectExecutorArg` (connections open on virtual threads); `PGHOST`, `PGPORT`, `PGDBNAME` and `host`, `port`, `dbname` in any spelling (they would override the URL’s host part); and user information in the URL (pgjdbc reads it as part of the host). The client adds its own refusals in change 5: `logServerErrorDetail`, `readOnly` and `readOnlyMode`, and `statement_timeout` and `idle_in_transaction_session_timeout` inside `options`. Accepted as pgjdbc reads them: `user` and `password` in the query (the configured credentials win), an empty `ssl=` (verify-full), an `ApplicationName` over 63 bytes (Postgres keeps the first 63, documented).
 
 pgjdbc 42.7.15 has 92 options: 18 accepted, 74 refused. The classification covers each exactly once, checked against `PGProperty.values()`, and a test fails on any name it doesn’t cover.
