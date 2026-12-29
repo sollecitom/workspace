@@ -61,7 +61,7 @@ Everything `build-workspace` does, plus:
 
 The maintenance pass. Everything `build-workspace` does, plus:
 
-- updates external dependency versions, container images, and Gradle wrappers
+- updates external dependency versions, container images, and Gradle wrappers, adopting a new release only once its registry has published it for at least seven days (each update prints the releases it holds back and until when)
 - runs compact license audits for each repo
 - runs each repo's cleanup policy at the end
 

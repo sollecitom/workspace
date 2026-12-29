@@ -138,9 +138,9 @@ Every setting a service reads while it runs is typed, durations carry their unit
 Docker images built by Jib are scanned for vulnerabilities using Trivy (via Testcontainers). The `securityScan` task runs after `jibDockerBuild` in element-service-example and modulith-example.
 
 - Trivy version and container image versions are managed in `swissknife/container-versions.properties`
-- Update with `just update-container-versions` in swissknife
+- Update with `just update-container-versions` in swissknife, which adopts a tag only once Docker Hub has carried it for seven days
 - Each image verification scans a fresh read-only Docker export and checks its ID against the Jib build. The default Trivy image is digest-pinned in Swissknife. Each accepted CVE in `.trivyignore` needs a reason. Cleanup requires current reports from every scan project in the service repository.
-- The service recipes use digest-pinned Temurin JRE images on UBI 10 Minimal. The `jre-ubi10-minimal` variant avoids the vulnerable Pebble binary in the December 2026 Ubuntu images. The runner restores the original pin if an update or both build attempts fail.
+- The service recipes use digest-pinned Temurin JRE images on UBI 10 Minimal. The `jre-ubi10-minimal` variant avoids the vulnerable Pebble binary in the December 2026 Ubuntu images. The update pins the tag's newest digest only once Docker Hub has carried it for seven days, and keeps the current pin until then, since a rebuild under the same tag is a new publication. The runner restores the original pin if an update or both build attempts fail.
 - Repo-local container image updates can contribute extra per-repo summary lines through the workspace event-file contract; today only `swissknife` uses that path
 
 ## License Audit

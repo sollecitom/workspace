@@ -26,6 +26,8 @@ base_image_latest_major=""
 base_image_target_major=""
 base_image_gradle_backup=""
 base_image_update_skip_reason=""
+# A base image digest is pinned only once Docker Hub has carried it this long, so a malicious release can be found and pulled before we pin it.
+readonly minimum_base_image_age_days=7
 
 cleanup() {
     cd "$start_dir"
@@ -280,6 +282,52 @@ resolve_image_reference() {
     printf '%s:%s@%s\n' "$repository" "$tag" "$digest"
 }
 
+# When Docker Hub last pushed the tag (epoch seconds) and the index digest it pushed, separated by a tab. Prints nothing
+# when Docker Hub gives no push time.
+docker_hub_tag_push() {
+    local repository="$1"
+    local tag="$2"
+
+    curl -fsSL "https://hub.docker.com/v2/repositories/$(docker_hub_repository_path "$repository")/tags/${tag}" 2>/dev/null \
+        | jq -r 'try ([(.tag_last_pushed | sub("\\.[0-9]+Z$"; "Z") | fromdateiso8601 | tostring), .digest] | @tsv) catch empty' 2>/dev/null || true
+}
+
+utc_time() {
+    date -u -r "$1" '+%Y-%m-%d %H:%M UTC'
+}
+
+# The reference to pin for a tag: its current digest once Docker Hub has carried that digest for the minimum age, otherwise
+# the reference already pinned. A rebuilt image under the same tag is a new publication too, and Docker Hub's push time
+# belongs to the tag's current digest, so a rebuild restarts the wait. Prints each image held back on stderr.
+adoptable_image_reference() {
+    local repository="$1"
+    local tag="$2"
+    local pinned="$3"
+    local reference
+    local push
+    local pushed
+    local adoptable_until
+
+    reference=$(resolve_image_reference "$repository" "$tag")
+    if [ "$reference" = "$pinned" ]; then
+        printf '%s\n' "$reference"
+        return 0
+    fi
+
+    push=$(docker_hub_tag_push "$repository" "$tag")
+    pushed="${push%%$'\t'*}"
+    adoptable_until=$(( $(date -u +%s) - minimum_base_image_age_days * 24 * 60 * 60 ))
+    if [ -z "$push" ] || [ "${push##*$'\t'}" != "${reference##*@}" ]; then
+        echo "Holding back Java image ${reference} (Docker Hub gives no push time for that digest, so its age is unknown)" >&2
+        printf '%s\n' "$pinned"
+    elif [ "$pushed" -gt "$adoptable_until" ]; then
+        echo "Holding back Java image ${reference} until $(utc_time $(( pushed + minimum_base_image_age_days * 24 * 60 * 60 ))) (pushed $(utc_time "$pushed"); minimum release age ${minimum_base_image_age_days} days)" >&2
+        printf '%s\n' "$pinned"
+    else
+        printf '%s\n' "$reference"
+    fi
+}
+
 image_tag_from_ref() {
     local reference="$1"
     local without_digest
@@ -302,6 +350,7 @@ image_major_from_ref() {
 
 prepare_base_image_policy() {
     local current_major
+    local candidate_major
     local configured_major
     local latest_tag
     local target_tag
@@ -356,12 +405,15 @@ prepare_base_image_policy() {
     fi
 
     base_image_candidate_tag="$target_tag"
-    base_image_candidate_param=$(resolve_image_reference "$base_image_repository" "$target_tag")
+    base_image_candidate_param=$(adoptable_image_reference "$base_image_repository" "$target_tag" "$base_image_current_param")
     base_image_properties="$PWD/gradle.properties"
-    set_property_value "$base_image_properties" dockerBaseImageParam "$base_image_candidate_param"
+    if [ -n "$base_image_candidate_param" ]; then
+        set_property_value "$base_image_properties" dockerBaseImageParam "$base_image_candidate_param"
+    fi
+    candidate_major=$(image_major_from_ref "$base_image_candidate_param")
 
 
-    if [ "$base_image_follow_latest" -eq 1 ] && [ -n "$current_major" ] && [ "$base_image_target_major" -gt "$current_major" ]; then
+    if [ "$base_image_follow_latest" -eq 1 ] && [ -n "$current_major" ] && [ -n "$candidate_major" ] && [ "$candidate_major" -gt "$current_major" ]; then
         local fallback_tag
         base_image_fallback_allowed=1
         fallback_tag=$(resolve_tag_for_major "$base_image_repository" "$base_image_variant" "$current_major")
@@ -370,7 +422,7 @@ prepare_base_image_policy() {
             exit 1
         fi
         base_image_fallback_tag="$fallback_tag"
-        base_image_fallback_param=$(resolve_image_reference "$base_image_repository" "$fallback_tag")
+        base_image_fallback_param=$(adoptable_image_reference "$base_image_repository" "$fallback_tag" "$base_image_current_param")
     fi
 }
 
