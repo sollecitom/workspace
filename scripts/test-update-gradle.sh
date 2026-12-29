@@ -14,7 +14,10 @@ failures=0
 
 fail() { echo "FAILED: $1" >&2; failures=$(( failures + 1 )); }
 
-for copy in "$workspace_root"/*/scripts/update-gradle.sh; do
+[ -f "$script" ] || { echo "No update-gradle.sh at $script; pass its path as the first argument." >&2; exit 2; }
+copies=("$workspace_root"/*/scripts/update-gradle.sh)
+[ "${#copies[@]}" -gt 0 ] || fail "no repo copies of update-gradle.sh under $workspace_root to compare"
+for copy in "${copies[@]}"; do
     cmp -s "$copy" "$script" || fail "$copy differs from $script"
 done
 
