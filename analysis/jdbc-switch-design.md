@@ -303,6 +303,8 @@ fun interface RowParser<out ROW> {
 
 ### Every pgjdbc option, classified
 
+> **Superseded (29 December 2026, owner’s correction: a library’s flaws get a safe default and one line of docs, not mechanisms).** URL options pass through to pgjdbc for every user; the classification below is kept as background only. Every user refuses: `connectTimeout`, `socketTimeout` and `loginTimeout` (the timeout model sets them from the three connection keys); `connectExecutor` and `connectExecutorArg` (connections open on virtual threads); `PGHOST`, `PGPORT`, `PGDBNAME` and `host`, `port`, `dbname` in any spelling (they would override the URL’s host part); and user information in the URL (pgjdbc reads it as part of the host). The client adds its own refusals in change 5: `logServerErrorDetail`, `readOnly` and `readOnlyMode`, and `statement_timeout` and `idle_in_transaction_session_timeout` inside `options`. Accepted as pgjdbc reads them: `user` and `password` in the query (the configured credentials win), an empty `ssl=` (verify-full), an `ApplicationName` over 63 bytes (Postgres keeps the first 63, documented).
+
 pgjdbc 42.7.15 has 92 options: 18 accepted, 74 refused. The classification covers each exactly once, checked against `PGProperty.values()`, and a test fails on any name it doesn’t cover.
 
 What can override an option downstream, read in each library’s code:
@@ -437,7 +439,7 @@ R2DBC names are refused, naming the pgjdbc name or key that replaces them (the o
 
 | What | Today (R2DBC) | After | Verdict |
 |---|---|---|---|
-| TLS with neither `ssl` nor `sslmode`, or `ssl=false` alone | `disable` | `sslmode=disable`, pinned | Kept |
+| TLS with neither `ssl` nor `sslmode`, or `ssl=false` alone | The client: `disable`. The migrator: the driver’s `prefer` | The client: `sslmode=disable` pinned, as R2DBC did. The migrator: the driver’s `prefer`, as before. Each user states its default (`PostgresSslMode`); k is computed from the mode that applies, the default included | Kept |
 | `ssl=true` alone | `verify-full` (read: r2dbc-postgresql `enableSsl()`) | `verify-full` | Kept |
 | Isolation of a default transaction | Plain `BEGIN`: the role’s or database’s default | Plain `BEGIN` (`Isolation.ServerDefault`) | Kept, pinned by a test with a role defaulting to serializable |
 | Server error messages | The server’s message field alone (read; pinned in section 8) | `SEVERITY: message`; Detail, Hint, Position and Where stay in `getServerErrorMessage()` | Kept: no row values from Detail in messages or logs |
