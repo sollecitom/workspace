@@ -8,7 +8,7 @@ review comments still point at the right rows.
 > **In short.** Code-style rule 43 asks every broad catch to go through one named failure policy, so fatal failures
 > and the caller's cancellation are never swallowed. Change A added the blocking policy, `catchingFailures`, and one
 > user. J adds the coroutine form and five small helpers beside it, moves all 61 broad catches in main code onto them
-> (or removes the need for a catch), deletes five `…OrFailure` functions that wrap an expected outcome in an exception,
+> (or removes the need for a catch), rewrites five `…OrFailure` functions so they no longer catch broadly,
 > names in advance the sites F and M will add, and adds a build check, so a new broad catch fails the build. Each site
 > is kept exactly or changes in a way that is strictly better, with its reason and the test that shows it.
 
@@ -36,16 +36,15 @@ review comments still point at the right rows.
    `recoverCatching` in the seven repos (aliases, typealiases and spacing variants searched too; none exist). Per repo:
    swissknife 43, element-service 7, pillar 6, tools 3, lattice 1, modulith 1.
 2. **What they become:** 40 go onto the policy's forms (4 onto `rethrowingAfter`, 21 onto `catchingFailures`, 14 onto
-   `suspendCatchingFailures`, 1 onto `suspendCatchingEverything`); 13 become a typed catch; 2 need no exception; 5 go
-   with their API; 1 is the policy itself.
-3. **The `…OrFailure` functions don't need sealed results: the sealed type already exists** (`Access`), and each has an
-   `…OrNull` sibling. Four have no caller; the fifth only its own test. They go under README principle 7 (“what no user
-   reaches goes”); lead's decision, the owner informed (section 4).
+   `suspendCatchingFailures`, 1 onto `suspendCatchingEverything`); 13 become a typed catch; 2 need no exception; 5 are
+   rewritten without a catch; 1 is the policy itself.
+3. **The `…OrFailure` functions stay, without their catch.** They're library API: having no caller in the workspace
+   doesn't make a function worthless (owner, 29 December 2026). Their one flaw is the `runCatching`, which swallows
+   cancellation and fatal failures; J4 removes it and keeps every recoverable outcome (section 4).
 4. **The `…OrNull` functions built on catches stay nullable.** Their null means one thing (absent, or not of the asked
    type), as Kotlin's own `getOrNull` does. They lose the catch-all, not the null.
-5. **Test code follows test-style rule 9 today, which prescribes `val attempt = runCatching { … }`.** Whether the
-   check covers test source sets is the owner's call (section 11, question 1). The rollout keeps the test sweep in changes of its
-   own, which drop out if the answer is no.
+5. **Test code moves onto the policy too.** Tests capture failures with `runCatching` today; the owner decided the
+   check covers test source sets (section 11, question 1), so J8 converts them, in changes of their own.
 6. **One site must hand over everything, fatal failures included:** the processor's outer loop, whose handler halts
    the process. No uncaught-exception handler is installed anywhere in the workspace, so a fatal failure passed on from
    there would kill the processor silently while the service stayed up. It gets a named last-resort form.
@@ -141,7 +140,9 @@ Choices, each with its reason:
 2. **In coroutine code, always the coroutine form, even around code that doesn't suspend.** The blocking form sets the
    interrupt flag again, which is right on a thread of one's own and wrong on a dispatcher's worker. Row 41 moves to
    the coroutine form for this reason, and so does F's decode site (F3). Rows 30 and 31 keep the blocking form on
-   purpose: they run inside Pulsar's blocking `Schema.decode`, on Pulsar's own threads, which is not coroutine code. The compiler can't hold this rule, so the check names it as a limit (section 6).
+   purpose: they run inside Pulsar's blocking `Schema.decode`, where the catch runs on the very thread that was
+   interrupted, with no suspension in between, so setting the flag again restores that thread's own state. (Which
+   thread that is doesn't matter: v4 decodes lazily, on whichever thread calls `getValue()`.) The compiler can't hold this rule, so the check names it as a limit (section 6).
 3. **When the caller is cancelled, the caller's cancellation wins, whatever the block threw** (fatal failures aside).
    Rethrowing only when the failure is itself a `CancellationException` would return an `IOException` from a socket
    the cancellation closed as an ordinary failure, to be logged, recorded or retried by a caller already cancelled.
@@ -224,7 +225,7 @@ has a test of its own in section 7.
 | 18 | swissknife avro/schema/repository/domain `LocalResourcesAvroSchemaRepository.kt:10` | reads the whole schema and catches any failure to answer “does it exist?” | `ResourceLoader.resolveOrNull(path)?.let { ResourceAvroSchemaLocator(path) }`. `resolveOrNull` is new in resource-utils; its KDoc says null means “not on the classpath”, and that a name in URL form is returned as its URL unchecked, as `resolve` does. `resolve` becomes `resolveOrNull(…) ?: notFound` | B | present and absent schemas answer as before; a present but unreadable one now gives a locator whose read fails with its own I/O error, instead of reading as absent (test in section 7). A root package in URL form was never supported by the repository's other half (`findAllInNamespace` scans the classpath); with one, a missing schema now fails on reading instead of reading as absent |
 | 19 | lattice framework/core `Position.kt:34` | `runCatching { distanceTo(other) }.getOrNull()` | `if (isRelatableTo(other)) distanceTo(other) else null`, with `isRelatableTo` an internal top-level function in `Position.kt` that `requireRelatable` uses too | B | the same answers for the default `distanceTo`; an implementation's own failure inside an overridden `distanceTo` now surfaces instead of reading as “unrelated” (test in section 7) |
 
-### Deleted with their API (rows 20 to 24): section 4
+### Rewritten without a catch (rows 20 to 24): section 4
 
 `Access.kt:54, 56`, `InvocationContext.kt:55, 62` (swissknife correlation/core/domain) and `Message.kt:54` (swissknife
 messaging/domain).
@@ -236,7 +237,7 @@ messaging/domain).
 | 25 | swissknife correlation/core/domain `Toggle.kt:8` | `runCatching { … }.isSuccess` | `catchingFailures { … }.isSuccess` | B | fatal failures no longer read as “doesn't accept” |
 | 26–28 | swissknife openapi/checking/checker `ExamplesSchemaComplianceRule.kt:96, 99, 102` | `runCatching { … }.getOrElse { violation }` | `catchingFailures { … }.getOrElse { violation }` | B | fatal failures pass on (risk 4 on stack overflows) |
 | 29 | swissknife openapi/provider `LocationBasedOpenApiProvider.kt:48` | catch `SSLHandshakeException`, then `Exception`, wrap in `ReadContentException` | `catchingFailures { read(location) }.exceptionsOnly().getOrElse { throw it.asReadContentException(location) }`, the SSL message chosen by type | B | plain errors still pass unwrapped; an interruption now keeps the flag (decided by the policy) |
-| 30 | swissknife pulsar/avro/serialization `PulsarSchemas.kt:70` | catch `Exception`, wrap in `SchemaSerializationException` unless it is one | `catchingFailures(step).exceptionsOnly().getOrElse { throw it as? SchemaSerializationException ?: SchemaSerializationException(it) }` | B | errors pass as before (this matters for change I: an undecodable message is skipped, a mapping bug isn't); an interruption in the writer-schema fetch (`getSchemaByVersion(…).get()`) now keeps the flag of the Pulsar thread it interrupted |
+| 30 | swissknife pulsar/avro/serialization `PulsarSchemas.kt:70` | catch `Exception`, wrap in `SchemaSerializationException` unless it is one | `catchingFailures(step).exceptionsOnly().getOrElse { throw it as? SchemaSerializationException ?: SchemaSerializationException(it) }` | B | errors pass as before (this matters for change I: an undecodable message is skipped, a mapping bug isn't); an interruption in the writer-schema fetch (`getSchemaByVersion(…).get()`) now keeps the flag of the thread it interrupted |
 | 31 | swissknife pulsar/json/serialization `PulsarSchemas.kt:18` | catch `Exception`, wrap in `SchemaSerializationException` (no pass-through) | `catchingFailures { … }.exceptionsOnly().getOrElse { throw SchemaSerializationException(it) }` | B | as row 30, with no pass-through, as today |
 | 32 | swissknife pulsar/utils `PulsarAdminClientExtensions.kt:24` | `runCatching { update partitions }.onFailure { create }` | `catchingFailures { … }.onFailure { create }` | B | fatal failures no longer trigger a create |
 | 33 | swissknife security/scan `DockerImageSecurityAssertions.kt:78` | `runCatching { File(path).readText() }.getOrNull()` | `catchingFailures { … }.getOrNull()` | B | as 32 |
@@ -256,7 +257,7 @@ messaging/domain).
 |---|---|---|---|---|---|
 | 41 | pillar messaging/implementation `MessagingEventProcessor.kt:69` (`decoding`, called inside `consume()`) | catch `Throwable` into `UndecodableMessageException` | `suspendCatchingFailures(action).getOrElse { throw UndecodableMessageException(…, cause = it) }`, `decoding` becoming `suspend` (choice 2) | B | a fatal failure now halts the processor as itself, not as an undecodable message (test in section 7). F's step 7 deletes this path and its test; if F's step lands first, row 41 drops out of J5 |
 | 48 | swissknife core/domain `StandardLifecycleManager.kt:42` | catch `Exception`, rethrow if the caller is cancelled, else log and record | `suspendCatchingFailures { component.stop() }.onFailure { log; record }`; the internal `FailureToStop.cause` widens from `Exception` to `Throwable` | B | a plain error from one component's stop is recorded and the later steps run, as `ShutdownScope.stopping` promises (test in section 7). Cancellation is unchanged: it runs under `NonCancellable` (case 12), and no flag is set, so a later blocking stop step isn't interrupted |
-| 49 | swissknife core/domain `Stoppable.kt:32` (shutdown hook) | catch `Exception`, log | `suspendCatchingFailures { stop() }.exceptionsOnly().onFailure { log }`; `stopOnJvmShutdown`'s KDoc narrows from “a failure to stop is logged” to “an exception thrown while stopping is logged” | K, except that a plain error during cancellation reads as the cancellation | a plain error escapes the hook thread as before; nothing can observe the difference short of exiting the JVM, so I don't claim one |
+| 49 | swissknife core/domain `Stoppable.kt:32` (shutdown hook) | catch `Exception`, log | `suspendCatchingFailures { stop() }.exceptionsOnly().onFailure { log }`; `stopOnJvmShutdown`'s KDoc narrows from “a failure to stop is logged” to “an exception thrown while stopping is logged” | K, except that a plain error during cancellation reads as the cancellation | a plain error escapes the hook thread as before; nothing can observe the difference short of exiting the JVM, so I don't claim one. One log line goes: a shutdown hook whose stop is interrupted by a cancellation no longer logs it as “Failed to stop”, since the policy rethrows the cancellation before the log |
 | 50 | swissknife readiness/domain `ReadinessProbes.kt:115` | catch `Exception`, `ensureActive()`, log, `Failed` | `suspendCatchingFailures { coroutineScope { … } }.getOrElse { log; Failed(…) }`; `lastThrown` widens to `KClass<out Throwable>` | B | a check throwing a plain error reports “failed”, still naming only the class; today it reaches every caller and `check()`'s `awaitAll` cancels the other components' answers (test in section 7). The class KDoc changes with it: line 40's “A check that throws an [Exception]” becomes “A check that throws”, and line 41's “An [Error] reaches every caller” becomes “A fatal failure reaches every caller”. `ReadinessProbes.kt:108`, the typed catch of `CancellationException` in `resultUnlessCancelled`, stays: it's a hand-written cancellation rule, kept as it is and reviewed against rule 43 |
 | 51 | swissknife pulsar/utils `PulsarReadinessCheck.kt:27` | catch `Exception`, `ensureActive()`, `Failed` | `suspendCatchingFailures { … }.exceptionsOnly().getOrElse { Failed(…) }` | K, except that a plain error during cancellation reads as the cancellation | the policy's `ensureActive()` runs before `exceptionsOnly()`, so a plain error thrown while the caller is being cancelled becomes the cancellation, where `catch (Exception)` let it through; the caller is cancelled either way |
 | 52 | swissknife sql/postgres/utils `PostgresReadinessCheck.kt:29` | the same | the same, wherever `PostgresReadinessCheck` lives at J1's base (M may move it first) | K, except that a plain error during cancellation reads as the cancellation | as row 51 |
@@ -300,23 +301,24 @@ the version move.
 
 ## 4. The sealed-result migration
 
-**`…OrFailure` (five functions): deleted** (J4), under README principle 7. Lead's decision; the owner has been told.
+**`…OrFailure` (five functions): kept, without their catch** (J4). The owner overruled their deletion (29 December
+2026): “Those are libraries. If I'm not using a function it doesn't mean it has no value. Are they useful? Keep them.
+Are they flawed, tell me.” The rule holds across J: a library function with no caller in the workspace is kept unless
+it is flawed, and then the flaw is fixed. J deletes no API.
 
-| Function | Callers in the workspace | What a caller uses instead |
+| Function | Today | Becomes |
 |---|---|---|
-| `Access.authenticatedOrFailure()` | `AccessTestFactoryTests.kt:83` and `:166` (its own test) | `when (access) { is Access.Authenticated -> …; is Access.Unauthenticated -> … }`, or `authenticatedOrNull()` |
-| `Access.unauthenticatedOrFailure()` | none | the same |
-| `InvocationContext<Access>.authenticatedOrFailure()` | none | `authenticatedOrNull()` |
-| `InvocationContext<Access>.unauthenticatedOrFailure()` | none | `unauthenticatedOrNull()` |
-| `Message<*>.keyOrFailure()` | none | `keyOrNull` |
+| `Access.authenticatedOrFailure()` | `runCatching { authenticatedOrThrow() }` | `authenticatedOrNull()?.let { Result.success(it) } ?: Result.failure(…)`, the failure the same `IllegalStateException` `authenticatedOrThrow()` throws |
+| `Access.unauthenticatedOrFailure()` | the same shape | the same shape, over `unauthenticatedOrNull()` |
+| `InvocationContext<Access>.authenticatedOrFailure()` | the same shape | the same shape |
+| `InvocationContext<Access>.unauthenticatedOrFailure()` | the same shape | the same shape |
+| `Message<*>.keyOrFailure()` | the same shape | the same shape, over `keyOrNull`; it sits in messaging-domain, which Pulsar's change has in flight, so J10's inventory re-run takes it |
 
-Each wraps `…OrNull() ?: error(…)` in `runCatching`, turning an expected outcome into an `IllegalStateException`
-inside a `Result`, the opposite of rule 43. The two tests named “fluent handling with result” become tests of
-`authenticatedOrNull()`.
-
-**Fallback, if the owner objects:** keep the five functions, each rewritten without a catch, for example
-`authenticatedOrNull()?.let { Result.success(it) } ?: Result.failure(IllegalStateException("Access is unauthenticated"))`.
-Behaviour is then kept exactly, and J4 is no longer a deletion.
+**The flaw.** Each wraps `…OrNull() ?: error(…)` in `runCatching`, so besides the expected failure it would also return
+a cancellation or a fatal failure as a `Result`. Nothing in the `…OrNull()` call can throw either in practice, but the
+form invites it. **Kept (K):** every outcome stays the same, the failure an `IllegalStateException` with the message
+`…OrThrow()` gives, so `AccessTestFactoryTests` stays as it is. The message is one fact in two places, so each
+`…OrThrow()` and `…OrFailure()` pair shares a private function building the exception.
 
 **`…OrNull` built on catches (ten functions): stay nullable**, rows 5 to 12, 18 and 19. Where an outcome has more than
 one way to go wrong, the codebase's pattern is a sealed result (`JsonParsing<…>`, `ReadinessCheckResult`).
@@ -475,8 +477,10 @@ failure whose `toString` throws is logged, naming its class (fails today: the lo
    that I/O error (today: null). `ResourceLoaderTest`: `resolveOrNull` of a missing resource is null.
 8. `PositionTests` in lattice framework/core (row 19): an implementation written in the test whose overridden
    `distanceTo` throws `IllegalStateException` for related positions makes `distanceToOrNull` throw it (today: null).
-9. `WorkspaceLicenseAuditTests` (row 46): a POM fetch from a loopback server that never answers, its thread then
-   interrupted, ends the audit with the interruption instead of trying the next repository, and leaves no cache file
+9. `WorkspaceLicenseAuditTests` (row 46): a POM fetch from a loopback server that sends the response headers and part
+   of the body, then stalls, its thread then interrupted (the partial body makes `BodyHandlers.ofFile` create the file,
+   so the cleanup has something to delete; a server that never answers would leave no file and the assertion would
+   pass without the cleanup), ends the audit with the interruption instead of trying the next repository, and leaves no cache file
    at the POM's path (fails today on the first claim; the second pins the cleanup `rethrowingAfter` keeps).
 
 **Pins that pass today** (they hold a bound risk 4 relies on, so they can't fail on today's code):
@@ -500,20 +504,20 @@ Small single-purpose changes, each ending green with its own build. Heavy jobs g
 
 | Step | Change | Repo | Reviewers | Depends on |
 |---|---|---|---|---|
-| J1 | The `kotlin-failure-policy` module, with `catchingFailures` and its tests moved into it and kotlin-extensions exposing it through `api`; the policy family (section 2) with its tests and `@file:MustUseReturnValues`; its swissknife users rows 2, 3, 17 and 48 to 52; a short failure-policy section in swissknife's README | swissknife | **two** (published API, concurrency) | nothing |
+| J1 | The `kotlin-failure-policy` module, with `catchingFailures` and its tests moved into it and kotlin-extensions exposing it through `api`; the policy family (section 2) with its tests and `@file:MustUseReturnValues`; its swissknife users rows 2, 3, 17 and 48 to 50 (rows 51 and 52 move to J10); a short failure-policy section in swissknife's README | swissknife | **two** (published API, concurrency) | nothing |
 | J1b | `Throwable.causes` keeps its seen set by identity, not equality, since equality runs the thrower's code | swissknife | one | J1 |
 | J2 | Both log formats read failures through the helpers; the escaping of section 5 for the message and the stack trace; `ProcessHalter`; the swissknife `.message` lines and `TrivyImageScanner.kt:209–210` | swissknife | one | J1 |
 | J3 | The blocking sweep without API change: rows 5 to 15, 25 to 40, 47, and `AvroSerializationUtils.kt:26` | swissknife | one, **plus a hostile-input review** of rows 5 to 12, 30 and 31 | J1 |
-| J4 | Delete the five `…OrFailure` functions; add `ResourceLoader.resolveOrNull` and use it (row 18) | swissknife | **two** (published API) | J1 |
+| J4 | The four `…OrFailure` functions in correlation-core-domain without their catch (section 4; `keyOrFailure` waits for J10, as messaging is in flight); add `ResourceLoader.resolveOrNull` and use it (row 18) | swissknife | **two** (published API) | J1 |
 | — | Publish swissknife once, after J1 to J4 | | | |
 | J5 | The processor: rows 41 (unless F's step 7 has removed it), 53, 54 and its `.message` line | pillar | **two** (concurrency), **plus a hostile-input review** of row 41 | swissknife published; before F's step 7 |
 | J5w | CONTEXT.md stops calling the processor's retry-and-halt behaviour a “failure policy” (one word, one concept) | workspace | one | J5 |
 | J6 | The gateway filters: rows 42 to 44, their log lines, `LensFailureResponses.kt:23` | pillar | one, **plus a hostile-input review** of rows 42 to 44 | swissknife published |
 | — | Publish pillar | | | |
 | J7 | One change per repo: lattice row 19; modulith row 16; element rows 55 to 61; tools rows 4, 45 and 46 | four repos | one each | swissknife (and pillar) published |
-| J8 | Only if the owner answers yes to question 1: the test sweep, one change per repo (swissknife 152, pillar 16, element 12, lattice 8, modulith 3, examples 1), the compiler telling which sites need the coroutine form. Tests whose claim is that something escapes every catch (a fatal failure rethrown, a cancellation propagated) use assertk's `assertFailure { … }`: the one place an act sits inside an assertion, because capturing it with a catch would be the very thing under test | six repos | one each | J1 published |
+| J8 | The test sweep (the owner answered yes to question 1), one change per repo (swissknife 152, pillar 16, element 12, lattice 8, modulith 3, examples 1), the compiler telling which sites need the coroutine form. Tests whose claim is that something escapes every catch (a fatal failure rethrown, a cancellation propagated) use assertk's `assertFailure { … }`: the one place an act sits inside an assertion, because capturing it with a catch would be the very thing under test | six repos | one each | J1 published |
 | J9 | `verifyFailurePolicy` and the return-value error level, with tests and canary; ARCHITECTURE.md's “What fails the build” | gradle-plugins | **two** (published convention API, and it decides every repo's build) | nothing: a repo meets the check only when it moves to the new version |
-| J10 | First the inventory again (section 3), each new site its own change; then every repo that uses the conventions (the seven here and acme-schema-catalogue) moves to the new gradle-plugins version, and `kotlin-failure-policy` declares the policy | eight repos | one | J9 published; J1 to J8; F's steps 6 to 9 and M's steps 4 and 5 landed |
+| J10 | First the inventory again (section 3), each new site its own change, rows 51 and 52 among them in their new homes (Pulsar's step 6 rewrites `PulsarReadinessCheck`, JDBC's step 5 deletes `PostgresReadinessCheck`, so neither is changed in J1); then every repo that uses the conventions (the seven here and acme-schema-catalogue) moves to the new gradle-plugins version, and `kotlin-failure-policy` declares the policy | eight repos | one | J9 published; J1 to J8; F's steps 6 to 9 and M's steps 4 and 5 landed |
 
 Notes:
 
@@ -522,13 +526,16 @@ Notes:
    and M add have their target shape fixed in section 3. Their briefs carry the principle: “every broad catch goes
    through the failure policy; in coroutine code, `suspendCatchingFailures`, even around code that doesn't suspend”.
 2. **Docs follow behaviour.** J1 adds swissknife's README section; J9 updates gradle-plugins' ARCHITECTURE.md;
-   J5w the workspace's CONTEXT.md. Principle-doc edits are the owner's to confirm: build-and-checks rule 3's list; test-style rule 9
-   if question 1 is yes; J8's `assertFailure` exception to test-style rule 10 (an act inside an assertion, for tests of
-   propagation only); and code-style rule 43's named exception, a `LinkageError` handled only where code probes an
-   optional or internal API.
+   J5w the workspace's CONTEXT.md. Principle-doc edits are the owner's to confirm: build-and-checks rule 3's list, and code-style
+   rule 43's named exception, a `LinkageError` handled only where code probes an optional or internal API. The test
+   idiom is the workspace's own, so it goes in /Users/msollecito/coding/workspace/CONTEXT.md's workspace rules, not in
+   the generic principles (section 11, question 1).
 3. **Weight.** logger-core and logger-json-formatter gain a dependency on `kotlin-failure-policy` only, whose one
    dependency, kotlinx-coroutines-core, logger-core already carries through kotlinx-coroutines-slf4j. No module gains a
    third-party jar.
+4. **kotlin-extensions re-exports the policy** through `api(projects.kotlinFailurePolicy)`, a named exception to
+   build-and-checks rule 1 (lead's decision): once J9 lands nearly every module needs the policy, and kotlin-extensions
+   already re-exports kotlinx-coroutines the same way, so its users reach the policy without a declaration each.
 
 ## 9. Behaviour kept and changed
 
@@ -549,7 +556,7 @@ says.
 5. **Failures read safely in logs**: wider escaping in the plain format, the stack trace escaped too, no logger or halt
    failure from a failure's own code, a class name instead of “null” (sections 3 and 5).
 6. **Two `…OrNull` answers** stop hiding a real failure (rows 18, 19).
-7. **Five redundant functions go** (section 4).
+7. **Five `…OrFailure` functions no longer catch broadly**, with every recoverable outcome kept (section 4).
 8. **The build** refuses new broad catches and dropped policy results.
 
 ## 10. Risks and opportunities, ranked
@@ -574,11 +581,11 @@ says.
    4. the OpenAPI rule reads only our own specification files.
 5. **The return-value error level could fail a repo's build A didn't cover (low).** J10 finds it at once; the fix is to
    handle the result.
-6. **The test-source question (medium, scope).** Covering tests is five times the edits, all mechanical; not covering
-   them leaves `runCatching` in tests able to swallow a cancellation or an out-of-memory error, and four bare
-   `isFailure()` assertions (one inside a shared test-utils assertion) that would pass on one.
-7. **Opportunity: `Version.parse` has no caller**, and `Toggle.accepts` uses exceptions for an expected outcome;
-   candidates for the next principle-7 pass.
+6. **The test sweep's size (medium, scope).** 192 test sites, five times the main-code edits, all mechanical; the
+   compiler finds the ones that need the coroutine form. Four bare `isFailure()` assertions (one inside a shared
+   test-utils assertion) could pass on a fatal failure today, which the conversion ends.
+7. **Opportunity: `Toggle.accepts` uses exceptions for an expected outcome.** It stays as it is in J, behind the
+   policy; `Version.parse` stays too, as library API (section 4's rule).
 8. **Opportunity: the check is the workspace's first source rule,** the place the other machine-checkable code-style
    rules would plug into later.
 
@@ -593,19 +600,15 @@ says.
 2. **The policy has a module of its own,** `kotlin-failure-policy`, created in J1, and the check's exemption is exactly
    its main source set (sections 2 and 6). The loggers depend on it alone (section 8, note 3).
 
-**Still open, for the owner:**
+**Answered by the owner:**
 
-1. **Should the check cover test source sets?** Test-style rule 9 prescribes `val attempt = runCatching { … }` today.
-   1. **Yes** (my recommendation): the check covers **all source sets**. J8 converts the 192 test sites, one change per
-      repo: each `runCatching` becomes `catchingFailures`, or `suspendCatchingFailures` where the act suspends, tests of
-      propagation use `assertFailure { … }`, and test-style rule 9 changes to match. One idiom everywhere, and no test
-      can pass by swallowing a cancellation or a fatal failure. `CatchAndLogErrorsRequestFilterTests.kt:43`
-      (`stackTraceToString()`) moves to `stackTraceText()` in J8.
-   2. **No**: the check covers **main source sets only**, J8 drops out, and test-style rule 9 stays as it is.
-      `CatchAndLogErrorsRequestFilterTests.kt:43` then needs no change, as no test source set is checked.
-
-   If test source sets are checked under either answer (for example, only for `stackTraceToString` and
-   `printStackTrace`), that test line moves in J2 instead, beside the log formats.
+1. **The check covers test source sets** (owner, 29 December 2026: yes), so it covers **all source sets**. J8 converts
+   the 192 test sites, one change per repo: each `runCatching` becomes `catchingFailures`, or `suspendCatchingFailures`
+   where the act suspends, and tests whose claim is that a fatal failure or cancellation propagates use assertk's
+   `assertFailure { … }`. `CatchAndLogErrorsRequestFilterTests.kt:43` (`stackTraceToString()`) moves to
+   `stackTraceText()` in J8. The idiom is the workspace's own, so it's a local rule in
+   /Users/msollecito/coding/workspace/CONTEXT.md under “Workspace rules” (applied by the lead); the generic test-style
+   rule 9 stays as it is.
 
 ## 12. The first review round, finding by finding
 
@@ -631,7 +634,7 @@ says.
 
 All but one are `runCatching` acts, as test-style rule 9 prescribes. The other is a catch of `Exception` in
 element-service's `LocalExampleServiceStarter.kt:78` (a Pulsar readiness poll in a test starter), which F replaces with
-swissknife's readiness check. If question 1 is yes, each `runCatching` becomes `catchingFailures`, or
+swissknife's readiness check. As the owner answered yes to question 1, each `runCatching` becomes `catchingFailures`, or
 `suspendCatchingFailures` where the compiler says the act suspends, and tests of propagation use `assertFailure`.
 
 | File | Count | Lines |
