@@ -2,7 +2,7 @@
 set -euo pipefail
 
 scripts=$(cd "$(dirname "$0")" && pwd)
-source <(sed -n '/^append_module_summary()/,/^}/p; /^print_summary_lines()/,/^}/p; /^print_update_lines()/,/^}/p; /^print_summary_box()/,/^}/p' "$scripts/workspace.sh")
+source <(sed -n '/^sanitize_gradle_output()/,/^}/p; /^append_workspace_event()/,/^}/p; /^held_release_lines()/,/^}/p; /^record_held_releases_of_last_recipe()/,/^}/p; /^append_module_summary()/,/^}/p; /^print_summary_lines()/,/^}/p; /^print_update_lines()/,/^}/p; /^print_summary_box()/,/^}/p' "$scripts/workspace.sh")
 summary_file=$(mktemp)
 trap 'unlink "$summary_file"' EXIT
 
@@ -15,7 +15,9 @@ Dependency sollecitom-gradle-plugins: 1 → 2
 Dependency sollecitom.third: 3 → 4
 Dependency sollecitomish: 5 → 6
 Dependency org-json: 2 → 3" ""
-append_module_summary "$summary_file" pillar "sollecitom-swissknife: 2 → 3" ""
+append_module_summary "$summary_file" pillar "sollecitom-swissknife: 2 → 3
+Holding back org.example:library:2.0.0 until 2027-01-02T10:00:00Z (published 2026-12-26T10:00:00Z by https://repo.example; minimum release age 7d)" ""
+append_module_summary "$summary_file" tools "Holding back Gradle 9.10.0 until 2027-01-03 10:00 UTC (published 2026-12-27 10:00 UTC; minimum release age 7 days)" ""
 append_module_summary "$summary_file" service "Gradle: 8 → 9" ""
 printf '  %s\n' 'Java image fallback: kept 27' '.trivyignore: no stale entries (0 accepted).' >> "$summary_file"
 
@@ -48,6 +50,12 @@ expected=$(cat <<'OUTPUT'
 ║    Java image fallback: kept 27
 ║    .trivyignore: no stale entries (0 accepted).
 ║
+║ HELD BACK
+║ ▸ pillar
+║    Holding back org.example:library:2.0.0 until 2027-01-02T10:00:00Z (published 2026-12-26T10:00:00Z by https://repo.example; minimum release age 7d)
+║ ▸ tools
+║    Holding back Gradle 9.10.0 until 2027-01-03 10:00 UTC (published 2026-12-27 10:00 UTC; minimum release age 7 days)
+║
 ║ UNCHANGED
 ║ ▸ workspace: No dependencies were updated.
 ║
@@ -69,4 +77,18 @@ printf 'service\n  Gradle: 8 → 9\n' > "$summary_file"
 ║    Gradle: 8 → 9' ]
 : > "$summary_file"
 print_summary_box "UPDATE SUMMARY" "No changes." print_update_lines | grep -Fx '║  No changes.' >/dev/null
+# Every release a recipe held back reaches the summary once, in order, whatever indentation and colour its step printed.
+workspace_events_file=$(mktemp)
+last_recipe_log_file=$(mktemp)
+printf '%b' '> Task :versionCatalogUpdate\r\n\033[33mHolding back org.example:library:2.0.0 until later\033[0m\r\n' \
+    'Holding back Gradle 9.10.0 until later\n' \
+    '  Holding back container image pulsar 5.0.3 until later\n' \
+    '  pulsar: 5.0.2 (up to date)\n' \
+    'Holding back org.example:library:2.0.0 until later\n' > "$last_recipe_log_file"
+record_held_releases_of_last_recipe
+[ "$(cat "$workspace_events_file")" = 'Holding back org.example:library:2.0.0 until later
+Holding back Gradle 9.10.0 until later
+Holding back container image pulsar 5.0.3 until later' ]
+unlink "$workspace_events_file"
+unlink "$last_recipe_log_file"
 echo PASS

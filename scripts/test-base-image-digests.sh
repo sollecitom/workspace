@@ -6,11 +6,12 @@ scripts=$(cd "$(dirname "$0")" && pwd)
 sandbox=$(mktemp -d)
 trap 'rm -rf "$sandbox"' EXIT
 cd "$sandbox"
-source <(sed -n '/^iso_time()/,/^}/p; /^recorded_base_image_digests()/,/^}/p; /^record_base_image_digest()/,/^}/p; /^active_release_age_override()/,/^}/p; /^adoptable_image_reference()/,/^}/p' "$scripts/workspace.sh")
+source <(sed -n '/^iso_time()/,/^}/p; /^append_workspace_event()/,/^}/p; /^report_held_release()/,/^}/p; /^recorded_base_image_digests()/,/^}/p; /^record_base_image_digest()/,/^}/p; /^active_release_age_override()/,/^}/p; /^adoptable_image_reference()/,/^}/p' "$scripts/workspace.sh")
 
 minimum_base_image_age_days=7
 base_image_digests_file_name="base-image-digests.txt"
 release_age_overrides_file="$sandbox/overrides.txt"
+workspace_events_file="$sandbox/events"
 day=$(( 24 * 60 * 60 ))
 now=$(date -u +%s)
 old="sha256:$(printf 'a%.0s' {1..64})"
@@ -37,6 +38,7 @@ records "$young" "$(( now - 2 * day ))"
 held=$(adoptable_image_reference example/java 25-base "$pinned" 2>&1 >/dev/null)
 [ "$(adoptable_image_reference example/java 25-base "$pinned" 2>/dev/null)" = "$pinned" ] || fail "nothing old enough keeps the pin"
 case "$held" in *"Holding back Java image example/java:25-base@$young until"*) ;; *) fail "a held digest is named" ;; esac
+grep -q "^Holding back Java image example/java:25-base@$young until" "$workspace_events_file" || fail "a held digest reaches the update summary"
 
 # A push time Docker Hub doesn't give as a number counts as first seen now, so the digest waits.
 rm "$base_image_digests_file_name"

@@ -91,6 +91,25 @@ append_workspace_event() {
     printf '%s\n' "$1" >> "$workspace_events_file"
 }
 
+# A release the update held back, shown as it happens and listed in the update summary.
+report_held_release() {
+    echo "$1" >&2
+    if [ -n "$workspace_events_file" ]; then
+        append_workspace_event "$1"
+    fi
+}
+
+# The releases held back in a recipe's output, once each, in the order they were reported: every update step names one in a
+# line starting with "Holding back".
+held_release_lines() {
+    sanitize_gradle_output | sed -nE 's/^[[:space:]]*(Holding back .*)$/\1/p' | awk '!seen[$0]++'
+}
+
+record_held_releases_of_last_recipe() {
+    [ -n "$workspace_events_file" ] && [ -n "$last_recipe_log_file" ] && [ -f "$last_recipe_log_file" ] || return 0
+    held_release_lines < "$last_recipe_log_file" >> "$workspace_events_file"
+}
+
 reset_base_image_state() {
     base_image_properties=""
     base_image_follow_latest=0
@@ -399,7 +418,7 @@ adoptable_image_reference() {
                 chosen_first_carried="$first_carried"
             fi
         else
-            echo "Holding back Java image ${repository}:${tag}@${candidate} until $(iso_time $(( first_carried + minimum_base_image_age_days * 24 * 60 * 60 ))) (first carried $(iso_time "$first_carried"); minimum release age ${minimum_base_image_age_days} days)" >&2
+            report_held_release "Holding back Java image ${repository}:${tag}@${candidate} until $(iso_time $(( first_carried + minimum_base_image_age_days * 24 * 60 * 60 ))) (first carried $(iso_time "$first_carried"); minimum release age ${minimum_base_image_age_days} days)"
         fi
     done <<< "$recorded"
 
@@ -763,10 +782,12 @@ print_update_lines() {
         }
         # The convention plugin prefixes catalog keys with "Dependency"; the bootstrap build does not.
         /^  (currentVersion:|(Dependency )?sollecitom[.:-])/ { add("INTERNAL PROJECTS", $0); next }
+        /^  Holding back / { add("HELD BACK", $0); next }
         { add("OTHER UPDATES", $0) }
         END {
             print_section("INTERNAL PROJECTS")
             print_section("OTHER UPDATES")
+            print_section("HELD BACK")
             print_section("UNCHANGED")
         }
     '
@@ -842,6 +863,7 @@ run_module_update() {
     cd_module "$module"
     prepare_base_image_policy
     WORKSPACE_UPDATE_EVENTS_FILE="$workspace_events_file" run_just_recipe_with_gradle_lock_retry update-all
+    record_held_releases_of_last_recipe
     if [ -n "$summary_file" ]; then
         module_summary=$(collect_module_summary)
         append_module_summary "$summary_file" "$module" "$module_summary" "No dependencies were updated."
@@ -1229,6 +1251,8 @@ case "$command_name" in
             git clone "git@github.com:sollecitom/$module.git"
             echo "✓ $module cloned"
         done
+        # The daemons' JDKs are named by the repos' own files, so a fresh workspace can only install them once it has cloned the repos.
+        ensure_workspace_requirements install-daemon-jdks
 
         (
             cd "$start_dir"
