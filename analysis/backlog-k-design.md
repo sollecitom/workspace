@@ -286,7 +286,9 @@ sections above disagree, this list is what landed.
    to (`Refused`, `Missing`, `Unavailable`, `Failed`), so a `when` over the groups is the switch, and a separate
    property could only disagree with it. The wire shape is unchanged: `type` is still `/problems/<code>`.
 4. **`http.invalid-request` failures carry a `problem` fact** (`missing` or `invalid`), from the lens failure's kind;
-   a value the reader doesn't know reads as `Problem.Unrecognised(name)`.
+   a value the reader doesn't know reads as `Problem.Unrecognised(name)`. The same holds for every closed set inside a
+   reason (`measured`, the invocation context's `source`): an unknown value is that set's `Unrecognised` case, kept by
+   name, for reading only, and the serde refuses to write one, so a server can't send a body its own schema refuses.
 5. **`Unrecognised` cases keep each unknown fact as its JSON text**, and their `reason` and `status` are nullable, since
    a body from a proxy or another framework may carry neither.
 6. **Pillar's OpenAPI rules check `application/problem+json`** (example required, example compliant with its schema),
@@ -297,13 +299,16 @@ sections above disagree, this list is what landed.
 8. **`Declared` and `Undeclared` are facets, not subtypes.** The root's direct subtypes are exactly the four groups and
    `Unrecognised`, so a `when` over them is exhaustive with no `else`. `Declared` (reason name and status) is
    implemented by every typed reason, and `Response.failure` takes only a declared failure, so an `Unrecognised` can't
-   be answered. `Undeclared` is sealed over the `Unrecognised` cases, which are plain classes whose `toString` escapes
-   control characters, since their text comes from whoever sent the body.
+   be answered. `Undeclared` is sealed over the `Unrecognised` cases. Every type holding received text (the
+   `Unrecognised` cases, `InvalidRequest.Failure`, `InvalidInvocationContext.Source.Header`) is a plain class whose
+   `toString` escapes control, bidirectional and zero-width characters (`withControlCharactersEscaped`, public in
+   swissknife web-api-domain), since that text comes from whoever sent the body.
 9. **Facts restored where a plain-text refusal said more than its first typed form.** `http.request-body-too-large`
    says whether the limit applied to the body as sent or after decompression (`measured`: `as-sent`, `decompressed`).
    `acme.invalid-invocation-context` says where the context came from (`source`): for the header, which header, how
-   many occurrences it allows, its encoding and the schema its content must match; for the gateway, nothing more.
-   Every value is ours, never echoed from the request.
+   many occurrences it allows, its encoding (an enum) and the schema its content must match; for the gateway, nothing
+   more. Every value is ours, never echoed from the request, and the header's occurrences and encoding come from the
+   constants its parsing enforces, so the refusal can't drift from what is checked.
 10. **Bounds on what the reader takes from a response.** `Response.receivedFailure` reads a code and an effect only
     from an `application/problem+json` body of at most 64 KiB (`MAXIMUM_RECEIVED_FAILURE_BODY_SIZE_IN_BYTES`);
     anything else reads as `about:blank`, `may-have-applied`, with no fields. `status` is read only when it is a JSON
