@@ -44,7 +44,7 @@ review comments still point at the right rows.
 4. **The `…OrNull` functions built on catches stay nullable.** Their null means one thing (absent, or not of the asked
    type), as Kotlin's own `getOrNull` does. They lose the catch-all, not the null.
 5. **Test code follows test-style rule 9 today, which prescribes `val attempt = runCatching { … }`.** Whether the
-   check covers test source sets is the owner's call (question 1). The rollout keeps the test sweep in changes of its
+   check covers test source sets is the owner's call (section 11, question 1). The rollout keeps the test sweep in changes of its
    own, which drop out if the answer is no.
 6. **One site must hand over everything, fatal failures included:** the processor's outer loop, whose handler halts
    the process. No uncaught-exception handler is installed anywhere in the workspace, so a fatal failure passed on from
@@ -109,7 +109,7 @@ fun Throwable.addSuppressedFailureOf(step: () -> Unit)
 /** What this failure says about itself: its message, or its class name when it has none. Reading it runs the thrower's code, so anything that read throws, a stack overflow included, gives the class name instead. Never throws. */
 fun Throwable.description(): String
 
-/** This failure's stack trace as text. If printing it throws (a recursing message, a chain of causes too deep to print), it gives the class name and this failure's own frames instead. Never throws. */
+/** This failure's stack trace as text. If printing it throws (a recursing message, a chain of causes too deep to print), it gives the class name and this failure's own frames, read inside the same containment; if reading the frames throws too, the class name alone. Never throws. */
 fun Throwable.stackTraceText(): String
 ```
 
@@ -127,7 +127,11 @@ suspend fun <RESULT> suspendCatchingFailures(block: suspend () -> RESULT): Resul
 
 `description()` and `stackTraceText()` catch `Throwable` themselves rather than going through the policy, because the
 policy rethrows the `StackOverflowError` a recursing `getMessage()` causes. Their fallback is `javaClass.name`, which
-runs no code of the thrower's (never `::class.simpleName`).
+runs no code of the thrower's (never `::class.simpleName`); `stackTraceText()` reads `getStackTrace()`, which a
+subclass can override, inside its containment too, and ends at `javaClass.name`. **Deliberately, they hide an
+`OutOfMemoryError` raised while reading a failure**, answering with the class name: they run while a failure is
+already being handled or logged, and a second failure escaping from there would replace the first, which is what the
+caller is reporting. A real memory shortage surfaces again at the next allocation.
 
 Choices, each with its reason:
 
@@ -136,7 +140,8 @@ Choices, each with its reason:
    whether the lambda suspends or not. `suspend…` is Kotlin's prefix for a suspending variant.
 2. **In coroutine code, always the coroutine form, even around code that doesn't suspend.** The blocking form sets the
    interrupt flag again, which is right on a thread of one's own and wrong on a dispatcher's worker. Row 41 moves to
-   the coroutine form for this reason. The compiler can't hold this rule, so the check names it as a limit (section 6).
+   the coroutine form for this reason, and so does F's decode site (F3). Rows 30 and 31 keep the blocking form on
+   purpose: they run inside Pulsar's blocking `Schema.decode`, on Pulsar's own threads, which is not coroutine code. The compiler can't hold this rule, so the check names it as a limit (section 6).
 3. **When the caller is cancelled, the caller's cancellation wins, whatever the block threw** (fatal failures aside).
    Rethrowing only when the failure is itself a `CancellationException` would return an `IOException` from a socket
    the cancellation closed as an ordinary failure, to be logged, recorded or retried by a caller already cancelled.
@@ -181,8 +186,8 @@ Each case is a coroutine `caller` running code around `suspendCatchingFailures`;
 | 11 | Interruption | `withContext(Dispatchers.IO) { throw InterruptedException() }` | yes | `Result.failure(InterruptedException)`; no thread's flag is set |
 | 12 | Under `NonCancellable` | `withContext(NonCancellable) { suspendCatchingFailures { … } }`, any cancellation | always yes | `Result.failure(…)`: every cancellation is the block's own |
 
-Case 6 rules out the plausible wrong implementation: wrapping the block in a scope of the policy's own, which a failing
-child cancels, so `ensureActive()` would rethrow instead of returning the child's failure. `suspendCatchingEverything`
+Case 6 shows that only the inner scope is cancelled when a child fails: the caller stays active, so the child's failure
+is returned. `suspendCatchingEverything`
 follows the same table, except that in case 9 it returns the fatal failure, whether the caller is active or not.
 
 ## 3. Every broad catch in main code, in one pass
@@ -210,7 +215,7 @@ has a test of its own in section 7.
 | 15 | swissknife logger/core `LoggingNameResolver.kt:25` | catch `Exception` around `getDeclaredField` | `catch (_: NoSuchFieldException)` | K | the only exception it throws now the security manager is gone |
 | 16 | modulith payment-command-endpoint `ApplicationImplementation.kt:43` | catch `Exception`, return a result for one type, rethrow the rest | `catch (_: SendPaymentCommand.CannotTargetSourceAccountException) { return CannotTargetSourceAccount }` | K | |
 | 17 | swissknife security/scan `Retries.kt:56` (`releaseAfter`) | catch `Throwable`, suppress onto the first failure | deleted: row 3's `rethrowingAfter` does it through `addSuppressedFailureOf` | K | |
-| 46 | tools license-audit `LicenseAudit.kt:1033` | `runCatching { httpClient.send(…) }.getOrNull()` | `try { httpClient.send(…) } catch (_: IOException) { null }` | B | an interruption now stops the audit instead of the remaining repositories being fetched regardless (test in section 7). `send`'s other exceptions (`IllegalArgumentException` for a request that couldn't be built) can't arise from these requests |
+| 46 | tools license-audit `LicenseAudit.kt:1033` | `runCatching { httpClient.send(…) }.getOrNull()` | `rethrowingAfter(cleanUp = { cachedPom.toFile().delete() }) { try { httpClient.send(…) } catch (_: IOException) { null } }`, so the half-written cache file is still deleted (`LicenseAudit.kt:1022`, `:1033-1037`) whatever ends the fetch | B | an interruption now stops the audit instead of the remaining repositories being fetched regardless, and leaves no cache file behind (test in section 7). `send`'s other exceptions (`IllegalArgumentException` for a request that couldn't be built) can't arise from these requests |
 
 ### No exception needed (rows 18, 19)
 
@@ -251,10 +256,10 @@ messaging/domain).
 |---|---|---|---|---|---|
 | 41 | pillar messaging/implementation `MessagingEventProcessor.kt:69` (`decoding`, called inside `consume()`) | catch `Throwable` into `UndecodableMessageException` | `suspendCatchingFailures(action).getOrElse { throw UndecodableMessageException(…, cause = it) }`, `decoding` becoming `suspend` (choice 2) | B | a fatal failure now halts the processor as itself, not as an undecodable message (test in section 7). F's step 7 deletes this path and its test; if F's step lands first, row 41 drops out of J5 |
 | 48 | swissknife core/domain `StandardLifecycleManager.kt:42` | catch `Exception`, rethrow if the caller is cancelled, else log and record | `suspendCatchingFailures { component.stop() }.onFailure { log; record }`; the internal `FailureToStop.cause` widens from `Exception` to `Throwable` | B | a plain error from one component's stop is recorded and the later steps run, as `ShutdownScope.stopping` promises (test in section 7). Cancellation is unchanged: it runs under `NonCancellable` (case 12), and no flag is set, so a later blocking stop step isn't interrupted |
-| 49 | swissknife core/domain `Stoppable.kt:32` (shutdown hook) | catch `Exception`, log | `suspendCatchingFailures { stop() }.exceptionsOnly().onFailure { log }` | K | a plain error escapes the hook thread as before; nothing can observe the difference short of exiting the JVM, so I don't claim one |
+| 49 | swissknife core/domain `Stoppable.kt:32` (shutdown hook) | catch `Exception`, log | `suspendCatchingFailures { stop() }.exceptionsOnly().onFailure { log }`; `stopOnJvmShutdown`'s KDoc narrows from “a failure to stop is logged” to “an exception thrown while stopping is logged” | K, except that a plain error during cancellation reads as the cancellation | a plain error escapes the hook thread as before; nothing can observe the difference short of exiting the JVM, so I don't claim one |
 | 50 | swissknife readiness/domain `ReadinessProbes.kt:115` | catch `Exception`, `ensureActive()`, log, `Failed` | `suspendCatchingFailures { coroutineScope { … } }.getOrElse { log; Failed(…) }`; `lastThrown` widens to `KClass<out Throwable>` | B | a check throwing a plain error reports “failed”, still naming only the class; today it reaches every caller and `check()`'s `awaitAll` cancels the other components' answers (test in section 7). The class KDoc changes with it: line 40's “A check that throws an [Exception]” becomes “A check that throws”, and line 41's “An [Error] reaches every caller” becomes “A fatal failure reaches every caller”. `ReadinessProbes.kt:108`, the typed catch of `CancellationException` in `resultUnlessCancelled`, stays: it's a hand-written cancellation rule, kept as it is and reviewed against rule 43 |
-| 51 | swissknife pulsar/utils `PulsarReadinessCheck.kt:27` | catch `Exception`, `ensureActive()`, `Failed` | `suspendCatchingFailures { … }.exceptionsOnly().getOrElse { Failed(…) }` | K | |
-| 52 | swissknife sql/postgres/utils `PostgresReadinessCheck.kt:29` | the same | the same, wherever `PostgresReadinessCheck` lives at J1's base (M may move it first) | K | |
+| 51 | swissknife pulsar/utils `PulsarReadinessCheck.kt:27` | catch `Exception`, `ensureActive()`, `Failed` | `suspendCatchingFailures { … }.exceptionsOnly().getOrElse { Failed(…) }` | K, except that a plain error during cancellation reads as the cancellation | the policy's `ensureActive()` runs before `exceptionsOnly()`, so a plain error thrown while the caller is being cancelled becomes the cancellation, where `catch (Exception)` let it through; the caller is cancelled either way |
+| 52 | swissknife sql/postgres/utils `PostgresReadinessCheck.kt:29` | the same | the same, wherever `PostgresReadinessCheck` lives at J1's base (M may move it first) | K, except that a plain error during cancellation reads as the cancellation | as row 51 |
 | 53 | pillar messaging/implementation `MessagingEventProcessor.kt:79` (retry loop) | catch `Throwable`, `ensureActive()`, log, wait, retry | `suspendCatchingFailures { action() }` in the loop | B | a fatal failure now halts the process through row 54 instead of being retried for ever (test in section 7) |
 | 54 | pillar messaging/implementation `MessagingEventProcessor.kt:45` (outer loop) | catch `Throwable`, `ensureActive()`, log, `onFatalFailure` | `suspendCatchingEverything { messages.collect { … } }.onFailure(::halt)` | B | the same, except that a fatal failure thrown while the processor is being stopped now still halts, where `ensureActive()` used to hide it behind the cancellation (test in section 7) |
 | 55–61 | element compliance-plan-outputs-manager repository test/specification `CompliancePlanOutputsRepositoryTestSpecification.kt:367, 383, 403, 604, 610, 617, 623` | `val attempt = runCatching { repository.… }` | `val attempt = suspendCatchingFailures { repository.… }` | K | a specification's act |
@@ -281,13 +286,13 @@ amendments to the Pulsar design's fix round.
 
 | # | Planned site | Design says | Must become |
 |---|---|---|---|
-| F1 | `PulsarClientInternals.kt` wrapper around each call into Pulsar's internals (F §3.7 item 5.4, line 395; also line 185) | catches `ReflectiveOperationException`, `RuntimeException` and `LinkageError` into a sealed `Applied` / `Refused(cause)` | a typed catch of `ReflectiveOperationException` and `LinkageError`, then `catchingFailures { … }` for the rest, all mapped to `Refused`. **A named exception to rule 43 (lead's decision):** probing an optional API of a library is the one place a `LinkageError` is handled, because a field or class missing from the Pulsar build on the classpath is exactly the expected outcome being probed. The typed catch isn't a root type, so the check passes it; the design and the file's KDoc state the exception |
+| F1 | `PulsarClientInternals.kt` wrapper around each call into Pulsar's internals (F §3.7 item 5.4, line 395; also line 185) | catches `ReflectiveOperationException`, `RuntimeException` and `LinkageError` into a sealed `Applied` / `Refused(cause)` | a typed catch of `ReflectiveOperationException` and `LinkageError`, then `catchingFailures { … }` for the rest, all mapped to `Refused`. **A named exception to rule 43, stated as a rule (lead's decision): a `LinkageError` is handled only where code probes an optional or internal API**, because a class, field or method missing from the library build on the classpath is then exactly the expected outcome being probed. It has two sites: this one, and gradle-plugins' `CheckMinimumDependencyVersionsTask.kt:46`, which probes Gradle's internal version ordering and turns a missing one into a `GradleException` naming the cause. The typed catch isn't a root type, so the check passes it; the design, each site's KDoc or comment, and code-style rule 43 (an owner edit, section 8, note 2) state the rule |
 | F2 | The same file's `brokerEntry` read (F line 533) | returns null on any failure, `LinkageError` included, logging once | the same shape as F1 |
-| F3 | The decode classifier around Pulsar's `value()` (F §3.3, `PulsarDecoding.decode`, table rows 1 to 18) | catches everything and classifies it, rows 10 (`StackOverflowError`) and 11 (any other `Error`, such as `OutOfMemoryError`) as **Retry** | `catchingFailures { message.value() }` (it runs on the consumer's own receive path), then the classifier over the returned failure. Rows 10 and 11 become fatal: rethrown, reaching the processor's last resort, which halts (lead's decision, section 11, item 1; passed to the Pulsar design's fix round) |
+| F3 | The decode classifier around Pulsar's `value()` (F §3.3, `PulsarDecoding.decode`, table rows 1 to 18) | catches everything and classifies it, rows 10 (`StackOverflowError`) and 11 (any other `Error`, such as `OutOfMemoryError`) as **Retry** | `suspendCatchingFailures { message.value() }`, since `receive()` is coroutine code and choice 2 holds there even around a call that doesn't suspend (lead's decision), then the classifier over the returned failure. Rows 10 and 11 become fatal: rethrown, reaching the processor's last resort, which halts (lead's decision, section 11, item 1; passed to the Pulsar design's fix round) |
 | F4 | The decode retry inside `receive()` (F §3.3 item 3) | re-attempts a decode that must be retried, waiting by `DecodeRetry` | each attempt through F3; the wait is a suspension, so the loop stops on the caller's cancellation |
 | F5 | The subscribe retry (F §3.2 item 5) | retries a failed subscribe with capped backoff until stopped | each attempt through `suspendCatchingFailures`, so a fatal failure halts and a stop ends the loop |
-| F6 | The client and per-consumer readiness checks (F §3.9) | a producer on a missing tenant: `NotFoundException` passes, other failures fail, naming the cause | the typed catch of the expected `NotFoundException`, then `suspendCatchingFailures { … }.exceptionsOnly()` as rows 51 and 52 |
-| M1 | The virtual-thread hand-off (M §3 item 1, the atomic slot) | a blocking task's outcome must resume the waiting coroutine, whatever it throws | no catch of ours: run the task as a `CompletableFuture` on the virtual-thread executor and `await()` it, as the JDK future carries every `Throwable`, fatal ones included, to the waiter, who applies the policy. If a hand-written resume is needed instead, it goes into the policy module as a helper |
+| F6 | The client and per-consumer readiness checks (F §3.9) | a producer on a missing tenant: `NotFoundException` passes, other failures fail, naming the cause | the typed catch of the expected `NotFoundException`, then `suspendCatchingFailures { … }.exceptionsOnly()` as rows 51 and 52, with the same exception: a plain error during cancellation reads as the cancellation |
+| M1 | The virtual-thread hand-off (M §3 item 1, the atomic slot) | a blocking task's outcome must resume the waiting coroutine, whatever it throws | no catch of ours: run the task as a `CompletableFuture` on the virtual-thread executor and `await()` it, as the JDK future carries every `Throwable`, fatal ones included, to the waiter, who applies the policy. The task keeps code-style rule 48's atomic slot inside it: cancelling `await()` doesn't stop the blocking call, so a resource the task acquires after the waiter left is handed to the slot and closed by whichever side sees the other's mark. If a hand-written resume is needed instead, it goes into the policy module as a helper |
 | M2 | The client's typed catches of `SQLException` and `CancellationException` (M line 575) | typed | stay typed, which the check passes; the `CancellationException` ones are hand-written cancellation rules, reviewed against rule 43 like `ReadinessProbes.kt:108` |
 
 J10 starts by running the inventory again, so any site F, M or anything else added since gets its own change before
@@ -335,8 +340,9 @@ full mode stays the trial the plan has as recommendation 7.
 
 ## 6. The build check
 
-**What it refuses**, in every Kotlin source set of every module that applies `sollecitom.kotlin-library-conventions`
-(which every role plugin applies), and in gradle-plugins' own sources (build-and-checks rule 4):
+**What it refuses**, in the Kotlin source sets the owner's answer to question 1 (section 11) puts in scope, of every
+module that applies `sollecitom.kotlin-library-conventions` (which every role plugin applies), and in gradle-plugins'
+own sources (build-and-checks rule 4):
 
 1. a try's `catch` clause whose type is `Throwable`, `Exception`, `RuntimeException` or `Error`: plain, fully
    qualified (`kotlin.…`, `java.lang.…`), in backticks, through an import alias, or through a chain of typealiases
@@ -387,6 +393,9 @@ hard-coded path), and expects no finding.
 3. A result discarded on purpose (`val _ = catchingFailures { … }`) or handled by an empty `.onFailure {}`; and the
    blocking form used inside coroutine code (choice 2).
 4. A file that declares its own type called `Error` and catches it is flagged, which is the safe direction.
+5. “No other module may declare `holdsThePolicy()`” is enforced only within one build: a module in another repo could
+   declare it too and exempt its own main source set. Each repo builds alone, so no check sees both; review covers it,
+   and the declaration is easy to search for.
 
 **Shape and wiring.** `verifyFailurePolicy`, one task per source set plus an aggregate, wired into `check`, beside the
 existing `verifyArchitecture` and named like it (build-and-checks proposes a `checkStyle` command, which this
@@ -418,14 +427,13 @@ final state alone can't tell the variants apart.
 4. `withTimeoutOrNull around the policy` (case 4): returns null, and the statement after the call never runs.
 5. `awaiting a task cancelled elsewhere` (case 5): returns the `CancellationException`. Fails for a policy that
    rethrows on `is CancellationException` alone.
-6. `a child failing inside a scope in the block`: a pin for case 6, returning the child's failure. Fails for a policy
-   that reads a scope of its own.
+6. `a child failing inside a scope in the block`: a pin for case 6, returning the child's failure.
 7. `another failure while the caller is being cancelled` (case 8): the statement after the call never runs. Fails for
    the rethrow-only-cancellations variant.
 8. `an interruption inside the block` (case 11): `runBlocking { suspendCatchingFailures { withContext(io) { throw
    InterruptedException() } }; delay(10.milliseconds); "done" }` returns `"done"`, where `io` is a single-thread
-   dispatcher the test owns; afterwards a task on `io` sees no interrupt flag, and neither does the test thread.
-   Fails for a policy that sets the flag again (`runBlocking` would cancel itself at the `delay`).
+   dispatcher the test owns, and the test thread has no interrupt flag afterwards. Fails for a policy that sets the
+   flag again (`runBlocking` would cancel itself at the `delay`).
 9. `a block that runs out of memory`, `a block that fails to link a class`: rethrown, as the blocking policy's tests.
 10. `a fatal failure while the caller is being cancelled`: the `OutOfMemoryError` is rethrown, not the cancellation.
 
@@ -453,8 +461,8 @@ failure whose `toString` throws is logged, naming its class (fails today: the lo
 1. `ReadinessProbesTests` (row 50): a check throwing `NotImplementedError` reports failed, and the other components
    still report.
 2. `StandardLifecycleManagerTests` (row 48): a stop step throwing `NotImplementedError` is recorded, and the steps after
-   it run; and a blocking stop step after one that threw `InterruptedException` from a coroutine on another thread
-   completes (fails if the coroutine policy set the flag again).
+   it run; and after a step that threw `InterruptedException` from a coroutine on another thread, a later blocking
+   stop step records no failure (fails if the coroutine policy set the flag again).
 3. `CatchAndLogErrorsRequestFilterTests` (row 40): a handler throwing `AssertionError` gets the 500 with the fixed body.
 4. `MessagingEventProcessorTests` (rows 41, 53, 54): a handler throwing `NoClassDefFoundError` halts with that failure
    (today it's retried for ever, so the bounded wait fails); a fatal failure while decoding reaches `onFatalFailure` as
@@ -468,7 +476,8 @@ failure whose `toString` throws is logged, naming its class (fails today: the lo
 8. `PositionTests` in lattice framework/core (row 19): an implementation written in the test whose overridden
    `distanceTo` throws `IllegalStateException` for related positions makes `distanceToOrNull` throw it (today: null).
 9. `WorkspaceLicenseAuditTests` (row 46): a POM fetch from a loopback server that never answers, its thread then
-   interrupted, ends the audit with the interruption instead of trying the next repository.
+   interrupted, ends the audit with the interruption instead of trying the next repository, and leaves no cache file
+   at the POM's path (fails today on the first claim; the second pins the cleanup `rethrowingAfter` keeps).
 
 **Pins that pass today** (they hold a bound risk 4 relies on, so they can't fail on today's code):
 `GatewayInfoContextParsingFilterTests`, calling the filter directly: an invocation-context header nested exactly at
@@ -478,7 +487,8 @@ answers 400 from the JSON check.
 **The build check** (gradle-plugins): unit tests on literal inputs for each refused form (plain, qualified, backticked,
 import alias, a two-step typealias chain, an annotated parameter, a trailing comma, `runCatching` with and without a
 receiver, `mapCatching`, Flow's `.catch` in each of the three spellings in section 6, `stackTraceToString`,
-`printStackTrace`) and each non-finding (a typed catch, `catch (e: CancellationException)`, a catch in a comment or a
+`printStackTrace`), a try whose block ends in a string template containing braces right before its `catch` (so brace
+matching must skip template braces correctly), and each non-finding (a typed catch, `catch (e: CancellationException)`, a catch in a comment or a
 string, the policy module's main source set). Further tests: a module declaring the policy with nothing refused in it
 fails; two declaring modules fail; the rule over gradle-plugins' own sources finds nothing. **A canary**: a TestKit
 build applying the real conventions, with one `runCatching` planted in its main source set, fails `check` naming the
@@ -512,8 +522,10 @@ Notes:
    and M add have their target shape fixed in section 3. Their briefs carry the principle: “every broad catch goes
    through the failure policy; in coroutine code, `suspendCatchingFailures`, even around code that doesn't suspend”.
 2. **Docs follow behaviour.** J1 adds swissknife's README section; J9 updates gradle-plugins' ARCHITECTURE.md;
-   J5w the workspace's CONTEXT.md. Principle-doc edits (build-and-checks rule 3's list; test-style rule 9 if question
-   1 is yes; code-style rule 43's named exception for probing an optional API) are the owner's to confirm.
+   J5w the workspace's CONTEXT.md. Principle-doc edits are the owner's to confirm: build-and-checks rule 3's list; test-style rule 9
+   if question 1 is yes; J8's `assertFailure` exception to test-style rule 10 (an act inside an assertion, for tests of
+   propagation only); and code-style rule 43's named exception, a `LinkageError` handled only where code probes an
+   optional or internal API.
 3. **Weight.** logger-core and logger-json-formatter gain a dependency on `kotlin-failure-policy` only, whose one
    dependency, kotlinx-coroutines-core, logger-core already carries through kotlinx-coroutines-slf4j. No module gains a
    third-party jar.
@@ -575,9 +587,25 @@ says.
 1. **Fatal failures while decoding halt.** F's table retried `StackOverflowError` (its row 10) and any other `Error`
    (row 11). Both are fatal under rule 43: a retry in place reuses the same thread's stack and the same heap, so it can
    never succeed, while a consumer that halts is visible and restarts with more stack or heap. F3 follows this, and the
-   lead has passed it to the Pulsar design's fix round. There is no second named exception to rule 43.
+   lead has passed it to the Pulsar design's fix round. There is no second named exception to rule 43. F3 uses the
+   coroutine form (choice 2, lead's decision after the reviewers split); rows 30 and 31 stay blocking, as they run
+   inside Pulsar's blocking `Schema.decode`.
 2. **The policy has a module of its own,** `kotlin-failure-policy`, created in J1, and the check's exemption is exactly
    its main source set (sections 2 and 6). The loggers depend on it alone (section 8, note 3).
+
+**Still open, for the owner:**
+
+1. **Should the check cover test source sets?** Test-style rule 9 prescribes `val attempt = runCatching { … }` today.
+   1. **Yes** (my recommendation): the check covers **all source sets**. J8 converts the 192 test sites, one change per
+      repo: each `runCatching` becomes `catchingFailures`, or `suspendCatchingFailures` where the act suspends, tests of
+      propagation use `assertFailure { … }`, and test-style rule 9 changes to match. One idiom everywhere, and no test
+      can pass by swallowing a cancellation or a fatal failure. `CatchAndLogErrorsRequestFilterTests.kt:43`
+      (`stackTraceToString()`) moves to `stackTraceText()` in J8.
+   2. **No**: the check covers **main source sets only**, J8 drops out, and test-style rule 9 stays as it is.
+      `CatchAndLogErrorsRequestFilterTests.kt:43` then needs no change, as no test source set is checked.
+
+   If test source sets are checked under either answer (for example, only for `stackTraceToString` and
+   `printStackTrace`), that test line moves in J2 instead, beside the log formats.
 
 ## 12. The first review round, finding by finding
 
