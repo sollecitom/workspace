@@ -71,6 +71,9 @@ Smaller items, each in its section:
    `nativeObject()` gives the Avro `GenericRecord` our serdes take (traced in 5.0.2's sources; a probe against a real
    broker is part of the design). Design: [../pulsar-v5-migration-design.md](../pulsar-v5-migration-design.md).
 2. **Stay on Gradle 9** until Jib and version-catalog-update stop calling `Task.getProject()` at execution time.
+3. **K-b's decisions, deleted public APIs and departures from its design**, recorded when K-b lands: the decision
+   records and the as-built list in [../backlog-k-design.md](../backlog-k-design.md) (sections “Decision records” and
+   “As built: deleted public APIs and departures from this design”).
 
 ## Owner decisions
 

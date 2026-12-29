@@ -254,6 +254,69 @@ Open at its groups (code-style rule 32): one group per code, swissknife declares
 Every refusal body changes shape and content type. **Strictly better** by rule 14: clients can act on a stable name
 and its facts, in any language; nothing outside the workspace parses today's sentences or ULIDs.
 
+### As built: deleted public APIs and departures from this design
+
+Recorded after the first build and its reviews, and the fix round (29 December 2026). Where this list and the
+sections above disagree, this list is what landed.
+
+**Deleted public APIs** (no shims: nothing outside the workspace uses them, CONTEXT.md):
+
+1. swissknife web-api-utils: `Error.withMessage(message): JSONObject` (`ErrorUtils.kt`), replaced by
+   `Response.failure(failure, serializer)` in `HttpFailureResponses.kt`.
+2. swissknife web-api-domain: `ApiError` and `ErrorCode` (they lived in swissknife, not pillar as "What changes where"
+   says), replaced by the `acme.` reasons.
+3. pillar json-serialization-web-api: `ApiError.jsonSerde`.
+4. pillar web-api-utils: `Response.plainTextRefusal(status, reason)`.
+5. pillar web-api-test-utils: `isApiError(code, message)` and `isApiErrorWithCode(code)`, replaced by `isFailure` and
+   `isFailureOf`.
+6. acme-schema-catalogue: `acme/common/web/api/ApiError.json`, replaced by `HttpFailure.json` and the per-reason
+   schemas.
+
+**Departures**, each with its reason:
+
+1. **The schema is a union of closed per-reason schemas, and reading never validates against it** (replaces "What
+   changes where", item 3). `HttpFailure.json` is a `oneOf` of one closed schema per reason, so the catalogue and the
+   contract tests catch a misspelt or missing fact. Being closed, it would refuse any reason or fact a newer server
+   adds, so clients read with the lenient reader (`HttpFailure.acmeJsonSerde`, a plain `JsonSerde`) and never validate
+   against it; the schema's own description says so. The strict schema (`HttpFailure.acmeJsonSchema`) is used only by
+   pillar's serde test specification and by the services' contract tests.
+2. **`Response.failure` takes the serializer**, since swissknife's writer knows only the `http.` reasons; pillar adds
+   `Response.acmeFailure(failure)`, which passes its serde.
+3. **No `code` property on the model** (replaces `val code: Code` in "Model"). The code is the group the case belongs
+   to (`Refused`, `Missing`, `Unavailable`, `Failed`), so a `when` over the groups is the switch, and a separate
+   property could only disagree with it. The wire shape is unchanged: `type` is still `/problems/<code>`.
+4. **`http.invalid-request` failures carry a `problem` fact** (`missing` or `invalid`), from the lens failure's kind;
+   a value the reader doesn't know reads as `Problem.Unrecognised(name)`.
+5. **`Unrecognised` cases keep each unknown fact as its JSON text**, and their `reason` and `status` are nullable, since
+   a body from a proxy or another framework may carry neither.
+6. **Pillar's OpenAPI rules check `application/problem+json`** (example required, example compliant with its schema),
+   and swissknife's `ExamplesSchemaComplianceRule` now checks every `+json` media type: before, it checked
+   `application/json` only, so problem+json examples were silently skipped.
+7. **A new pillar module, `web-api-domain`**, holds `AcmeReason` and its reasons: sealed subtypes must share the
+   marker's module, and json-serialization and web-api-utils both need them.
+8. **`Declared` and `Undeclared` are facets, not subtypes.** The root's direct subtypes are exactly the four groups and
+   `Unrecognised`, so a `when` over them is exhaustive with no `else`. `Declared` (reason name and status) is
+   implemented by every typed reason, and `Response.failure` takes only a declared failure, so an `Unrecognised` can't
+   be answered. `Undeclared` is sealed over the `Unrecognised` cases, which are plain classes whose `toString` escapes
+   control characters, since their text comes from whoever sent the body.
+9. **Facts restored where a plain-text refusal said more than its first typed form.** `http.request-body-too-large`
+   says whether the limit applied to the body as sent or after decompression (`measured`: `as-sent`, `decompressed`).
+   `acme.invalid-invocation-context` says where the context came from (`source`): for the header, which header, how
+   many occurrences it allows, its encoding and the schema its content must match; for the gateway, nothing more.
+   Every value is ours, never echoed from the request.
+10. **Bounds on what the reader takes from a response.** `Response.receivedFailure` reads a code and an effect only
+    from an `application/problem+json` body of at most 64 KiB (`MAXIMUM_RECEIVED_FAILURE_BODY_SIZE_IN_BYTES`);
+    anything else reads as `about:blank`, `may-have-applied`, with no fields. `status` is read only when it is a JSON
+    number, and number facts must be numbers, so a long digit string is never parsed.
+11. **The effect comes from `effect` alone.** A typed case's effect is its group's (`not-applied` for refusals, missing
+    and unavailable; a failure's is its own), checked by a test over every sample; a received failure's effect is the
+    one sent, so a received `Refused` promises nothing about what the server did beyond what it said.
+12. **swissknife's serde is `HttpFailure.httpReasonsJsonSerde`**, named for what it reads, so it isn't mistaken for the
+    serde a service uses (pillar's `acmeJsonSerde`).
+13. **`isFailure` and `isFailureOf` take the deserializer** in swissknife's test utilities; pillar's thin wrappers pass
+    its serde and validate the body against the strict schema. swissknife's serde README gives the recipe for a service
+    declaring reasons of its own.
+
 ## Questions for the owner
 
 1. **K-a at all** (the lead recommends dropping it). If yes: a concurrency bound derived from the heap, 1 s wait, 30 s
@@ -275,6 +338,14 @@ Entries for the project's decision records when K-b lands.
    fetch it. RFC 9457 §3.1.1 recommends absolute URIs, and a full path when a relative one is used, which this is.
    The alternative is an absolute URI under a domain we own (say `https://problems.<domain>/<code>`); it costs a
    domain choice nobody needs today, and switching to it is a major-version change of `type`.
+3. **Clients read failures leniently and never validate them against the published schema.** The catalogue's
+   `HttpFailure.json` is closed per reason, so it checks what our servers send; a client validating against it would
+   refuse every reason or fact a newer server adds. The lenient reader maps what it doesn't know to `Unrecognised`
+   cases instead. Revisit if the schema ever becomes open per reason.
+4. **What a client takes from a failure response is bounded**: only `application/problem+json`, at most 64 KiB,
+   `status` and number facts only as JSON numbers. A response outside the bounds reads as `about:blank`,
+   `may-have-applied`, so a hostile or broken server can't make a client hold or parse more than that. Revisit if a
+   legitimate failure body ever needs more.
 
 ## Order and reviews
 
