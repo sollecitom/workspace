@@ -561,6 +561,16 @@ median. A request interrupted while waiting gets an unknown client and keeps its
 information is never worth failing a request for. Skipped analyses, interrupted ones included, are counted and logged
 at most once a minute.
 
+What the tests pin: ordinary traffic of 50 distinct real User-Agents, never analysed before and arriving one every
+4 ms at the process's gate, is analysed, with at most 5 skips tolerated for pauses such as a collection. A gate
+without the wait passes that test too, so no test pins what the wait adds on bursts: a test of a few simultaneous
+arrivals on one permit would, but a collection pause longer than the wait would fail it at random, so it is left out.
+
+Known gap, closed by K13: until the JIT has compiled Yauaa's matchers, an uncached parse takes about 13 ms, so in a
+process's first seconds the gate turns many ordinary requests away (49 of the first 50 in a simulation with one permit
+and a request every 2 ms), where before K11 each got its client, slowly. K13 builds and preheats the analyzer when the
+service starts, off the request path, and lands right after K11.
+
 ## Appendix B: alternatives considered
 
 | Where to halt | Sees failures in bodies | Can be left out | Verdict |
