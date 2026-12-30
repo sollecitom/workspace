@@ -1,5 +1,7 @@
 # Parked backlog: what I'd do, and why
 
+Weak tests and untested contracts, ranked, with why each might not be a problem: /Users/msollecito/coding/workspace/analysis/backlog-weak-tests.md.
+
 > Parked by the owner on 30 December 2026: every change serves the goal. The goal is
 > the library work: switch the libraries in groups 1 and 2 and use the up-to-date versions' patterns, keeping every
 > behaviour unless the change is strictly better. Each item below was already there before that work, or adds a rule of
