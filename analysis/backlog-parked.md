@@ -158,6 +158,19 @@ Found by J10's reviewer; already on main before J10.
    contract specifications.
 3. **Why.** A test that builds a halter should say whether it halted.
 
+## J10: smaller follow-ups from the J10 site review (swissknife, low)
+
+1. **SQL access's typed cancellation catches aren't in the sweep's inventory.** `CancellableStep.kt:79`,
+   `PooledSqlClient.kt:172` and `:191`, and `HeldConnection.kt:36` catch `CancellationException`, clean up (abandon or
+   cancel the task, doom a failed transaction) and always rethrow, so nothing is swallowed. I'd record them in
+   failure-policy-sweep-design.md as named hand-written cancellation rules beside `ReadinessProbes.kt:108`, so the
+   inventory and J9's docs cover them.
+2. **The transaction tests assert only that an attempt failed.** Three `SqlTransactionTests` check `isFailure()`. I'd
+   assert the action's own failure (type and message), so a rollback failure replacing it would fail them.
+3. **The consumer test helper discards any failure.** `PulsarStreamConsumerTests.collectAcknowledging` ends silently on
+   any non-fatal failure, a failing `acknowledge()` included, not only the stopped consumer's. I'd rethrow anything but
+   the stopped consumer's failure.
+
 ## Dropped, kept for the record
 
 1. **K5, the data-class sweep.** The owner: the data-class rule belongs to another project, not these Kotlin
