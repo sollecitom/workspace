@@ -517,6 +517,21 @@ whatever length the body carries, which `maxLength` checked before the pattern w
 **Other files.** The rule reads one schema's JSON. A `$ref` to another file isn't followed, so each file is checked on
 its own, which pillar's specification does for every schema in the catalogue.
 
+### The User-Agent punctuation cap (lead's decision, K11)
+
+The cap was first set at about 99% of real User-Agents analysed with a worst crafted case of about 20 ms. The
+measurement over Yauaa's 3,766 real test User-Agents of at most 256 characters showed the two can't both hold: about
+20 ms needs a cap near 28, which keeps only about 90% analysed.
+
+| Cap on punctuation | Real User-Agents analysed | Costliest crafted shape within the cap |
+|---|---|---|
+| 40 | 97.8% | about 35 ms |
+| 48 | 99.58% | about 55 ms |
+
+The lead chose 48: 99.58% of real User-Agents are analysed, a crafted value costs at most about 55 ms of its own
+request, and the cap on concurrent analyses (half the available processors) bounds the total CPU whatever clients
+send. The 20 ms target was an estimate, which the data overrules.
+
 ## Appendix B: alternatives considered
 
 | Where to halt | Sees failures in bodies | Can be left out | Verdict |
