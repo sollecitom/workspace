@@ -547,12 +547,12 @@ target was an estimate, which the data overrules.
 ### The User-Agent analysis gate (lead's decision, K11)
 
 The gate allows one analysis per two available processors, at least one, and a request waits up to 5 ms for a permit
-before its client is unknown. The two reviewers measured the alternatives:
+before its client is unknown. The two reviewers weighed the alternatives (the losses without a wait are estimates, arrival rate times the 0.2 ms median parse on one permit; the flood's rate is from parse times measured within the caps):
 
 | Gate | A flood of crafted values | Ordinary traffic |
 |---|---|---|
 | one permit per processor, at least two, 5 ms wait | keeps every core busy at about 15 crafted requests a second per core | analysed |
-| one permit, no wait | bounded | about 10% unanalysed at 500 requests a second, about 40% at 2,000 |
+| one permit, no wait | bounded | an estimated 10% unanalysed at 500 requests a second, 40% at 2,000 |
 | one permit per two processors, at least one, 5 ms wait (chosen) | keeps at most half the cores busy | analysed |
 
 Half the processors keeps the protection, since a flood can't take the cores the service needs to serve requests,
