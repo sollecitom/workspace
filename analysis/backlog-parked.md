@@ -1,0 +1,103 @@
+# Parked backlog: what I'd do, and why
+
+> Parked by the owner on 30 December 2026 under working-together rule 29 (every change serves the goal). The goal is
+> the library work: switch the libraries in groups 1 and 2 and use the up-to-date versions' patterns, keeping every
+> behaviour unless the change is strictly better. Each item below was already there before that work, or adds a rule of
+> our own, so none is needed to reach the goal. Each says what the problem is, what I'd do, and why, so it can be
+> picked up as it stands. The plan, ../library-feature-adoption/README.md, keeps the items' rows and points here.
+
+## K-a: memory held by requests in flight
+
+1. **Problem.** A service handles any number of requests at once, each body up to 1 MiB. Parsed JSON takes far more
+   memory than its text: 1 MiB shaped `[{},{},…]` holds about 28 MiB. With element's heap (2.87 GB), about 96 such
+   requests at once exhaust it, and the images exit on out-of-memory, so every request in flight fails and the pod
+   restarts. Measurements: ../backlog-k-design.md, “Measured: what a bound would protect”.
+2. **What I'd do.** Bound the values in one body, checked by the strict JSON pass that already reads every body
+   before org.json builds its tree, so a refused body never takes the memory. The owner's refinement: derive the
+   bound from the operation's schema where it can be derived (`maxItems`, `maxProperties`, fixed properties, nested),
+   and refuse a body holding more values than any valid body could; where the schema leaves a count open, fall back to
+   a configured default. The refusal is a typed problem (K-b's `http.request-body-too-large`, measured as values), so
+   clients see a documented 413.
+3. **Why this and not a concurrency limit.** A limit safe for the worst body shape is about 24 requests at once, far
+   fewer than a database pool or an ordinary burst wants. The value bound protects memory without limiting
+   concurrency, and the schema-derived form never refuses a valid body.
+
+## K2: response content type, type parameter names
+
+1. **Problem.** A response without `Content-Type` falls back to the accepted type instead of failing the contract
+   check; 15 older swissknife files use single-letter type parameters.
+2. **What I'd do.** Report a missing response `Content-Type` as a contract failure in the OpenAPI validator's response
+   check, with a test per case; rename the type parameters for what they represent.
+3. **Why.** A contract test that passes a response the specification doesn't describe hides a real client break; the
+   names follow the code style.
+
+## K3: token expiry clock, BOM alignment
+
+1. **Problem.** jose4j checks a token's `exp` against the system clock while the gateway uses the injected clock, so
+   tests and the gateway's own time disagree; nothing checks that BOM-managed library families resolve to the BOM's
+   version.
+2. **What I'd do.** Pass the injected clock's time through jose4j's `setEvaluationTime` (a `JwtProcessor` API change,
+   so its callers move with it); add a build check in gradle-plugins that each BOM-managed family resolves to the BOM's
+   version.
+3. **Why.** One clock makes expiry testable and consistent; a family split across versions fails at run time, not at
+   build time.
+
+## K7: failing response bodies
+
+1. **Problem.** A response body that fails while streaming ends the stream inside http4k's `transferTo`, so the client
+   gets a well-formed response with a truncated body (unless `Content-Length` was set), and nobody logs it.
+2. **What I'd do.** The design in ../k7-failing-response-bodies-design.md: a Jetty response wrapper inside K6's
+   handler holds back http4k's last write, so a failure before any byte gets the fixed 500 and a later one aborts the
+   connection; an upstream http4k issue.
+3. **Why it can wait.** No response body in the workspace streams today, so no request can hit it; it lands with the
+   first streaming body.
+
+## K8: org.json's unbounded constructors
+
+1. **Problem.** org.json has no nesting limit of its own; only swissknife's JSON parsing module's pre-check bounds
+   depth at 512, and nothing stops code elsewhere calling org.json's string constructors directly.
+2. **What I'd do.** A gradle-plugins build check refusing `JSONObject(String)`, `JSONArray(String)` and `JSONTokener`
+   outside the parsing module, with the module's API as the way to parse.
+3. **Why.** It keeps K6's depth bound from being bypassed by a new call site.
+
+## K10: `$` in schema patterns, pattern CPU
+
+1. **Problem.** Java's `$` also matches before a final newline, so `^[A-Za-z0-9_-]+$` accepts `"abc\n"`, which matters
+   wherever such a value reaches a header or a log; K11 bounds pattern shapes, but schemas written before it may still
+   use `$` this way.
+2. **What I'd do.** A schema rule requiring `\z` (or the absence of `$`) at the end of anchored patterns in request
+   schemas, with the catalogue's patterns moved to it.
+3. **Why.** A value that passes validation with a trailing newline can split a header or a log line.
+
+## K12: `uniqueItems` on crafted strings
+
+1. **Problem.** json-sKema's `uniqueItems` turns quadratic on strings whose hashes collide: 8,192 such strings (about
+   250 KB) took 536 ms against about 1 ms for distinct ones, about 8 s for a 1 MiB body. No schema in the catalogue,
+   pillar or swissknife uses `uniqueItems` today.
+2. **What I'd do.** A schema rule refusing `uniqueItems` on request schemas, beside K11's rules.
+3. **Why.** It keeps the first schema that adds it from opening a CPU cost per request.
+
+## F2: Pulsar follow-ups
+
+1. **Consumers' health detail.** /readiness shows pass or fail; the detail (what a consumer is retrying) reaches only
+   the log. I'd add a readiness result type that carries detail into the response body, once a reader needs it.
+2. **A stale `pulsar.` setting reported twice in element.** Its client and its consumer options each read the settings.
+   I'd add settings-based overloads (`PulsarClientSettings.newClient` in swissknife, the consumer options in pillar)
+   so element reads its settings once.
+3. **Per-service message size limits.** A v5 consumer accepts messages up to the larger of its own limit and the
+   broker's. I'd have each chart set `PULSAR_MESSAGE_SIZE_LIMIT` to its event size and give its topics a broker-side
+   `maxMessageSize` policy at that limit, after a probe of whether that policy reaches scalable topics' segments.
+4. **The receive queue from the environment.** `eventConsumerOptions` would read it, so a service can lower it without
+   a code change.
+5. **Pulsar's buffers on heap.** Measure `-Dpulsar.allocator.pooled=false` against throughput, leaving direct memory
+   to Jetty.
+6. **Smaller open items.** Element's memory headroom (about 660 MiB outside heap and direct memory at the chart's
+   4,096 MB); `Topic` repeated in element's specifications; test consumers stopped only on success; no deterministic
+   test of the ordered hand-over; modulith's account event processor not wired (a TODO on main).
+
+## Dropped, kept for the record
+
+1. **K5, the data-class sweep.** The owner: the data-class rule belongs to another project, not these Kotlin
+   libraries. The plan is kept in ../k5-data-class-sweep-plan.md.
+2. **K13 and K14, warming the User-Agent analyzer and a pool for its analyses.** They compensated for K11's analysis
+   gate, which stays as landed. The revised K13 design is kept on workspace branch `k13-design`, unreviewed.
