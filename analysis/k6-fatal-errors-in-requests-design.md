@@ -21,7 +21,7 @@ broad catch passes it on, and the process is meant to halt. The message processo
 1. `catchingFailures`, and so `catchAndLogErrors`, rethrows a fatal failure, as the policy says.
 2. The failure reaches Jetty 12.1, which catches every `Throwable` a handler throws:
    - `HttpChannelState` does `catch (Throwable t) { request._callback.failed(t); }`;
-   - `Response.writeError` logs it at warning level;
+   - `Response.writeError` logs it at warning level, if it came before the response's last write;
    - Jetty answers 500 and goes on serving.
 
 A real out-of-memory already ends the process. Both services' images run with `-XX:+ExitOnOutOfMemoryError` (the
@@ -213,9 +213,11 @@ These are the review's findings against Jetty 12.1.13 and http4k 6.61.0.0.
    - `asBlockingHandler` uses `runBlocking`, which rethrows;
    - http4k's `StatisticsHandler` rethrows too (`EventsHandler.java:86-89`).
 3. **`HttpChannelState` catches the throw** and fails the request's callback.
-4. **`Response.writeError` then logs the cause at warning level.**
-   - If nothing is committed, it calls the server's error handler with the cause.
-   - If the response is committed, it only fails the callback.
+4. **What Jetty does next depends on whether the response's last write has completed.**
+   - If it hasn't, `Response.writeError` logs the cause at warning level. Then, if nothing is committed, it calls the
+     server's error handler with the cause; if the response is committed, it only fails the callback.
+   - If it has, Jetty never calls `Response.writeError`, so nothing logs the failure. A failing body is this case:
+     closing the stream writes the last chunk first (next section). K7, parked, would log it.
 5. **The wrapper must sit outside whatever http4k installs.** http4k's `toServer` puts its handler in
    `server.handler`, so `HttpApi` installs the wrapper around it after `asServer`.
 
@@ -225,7 +227,7 @@ The review found the error handler worse than this design first said.
 
 1. **A failing body never reaches it.** http4k's `transferTo` copies the body inside `use`, so a throw closes the output
    stream first. Closing it writes the last chunk (`ContentSinkOutputStream.java:100-101`), which completes the
-   response. When `writeError` runs, the response is committed, so the error handler isn't called.
+   response. Jetty then never calls `writeError` at all, so neither the error handler nor Jetty's log sees the failure.
 2. **So it misses more than committed responses.** It never sees a failure in a body, committed or not, and it only
    sees failures from before the body is copied.
 3. **It mixes presentation with lifecycle.** The error handler shapes an answer. Halting the process is a different
@@ -382,9 +384,11 @@ The precondition's pinning tests are listed in its table.
    4. coroutines a handler launches and doesn't await;
    5. failures a third-party library swallows;
    6. a fatal failure inside a wrapper a library defines (decision 4 follows only the JDK's four).
-7. **Logging.** Jetty logs the failure at warning level. The halter logs it again at error level, naming the request,
-   and records any later one as “already halting”. I'd keep both: Jetty's line belongs to the request, and the halter's
-   says why the process stopped.
+7. **Logging.** The halter logs every fatal failure itself, at error level, naming the request, and records any later
+   one as “already halting”. So K6 relies on no log line of Jetty's. Jetty adds a warning of its own only for a failure
+   before the response's last write; a failure while a body is copied completes the response first, so Jetty logs
+   nothing for it (K7, parked, would). Where both lines appear, both are kept: Jetty's belongs to the request, and the
+   halter's says why the process stopped.
 
 ### Rollout
 
