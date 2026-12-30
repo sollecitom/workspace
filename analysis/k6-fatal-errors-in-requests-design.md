@@ -335,7 +335,9 @@ The `ProcessHalter` unit tests cover the rest:
    classes give two full lines, with their failures and where they happened, and a summary line counting the rest.
 10. **Halters built on one state act once between them.** Two standard halters sharing one fresh `HaltingState`: a
     halt through the second after a halt through the first is “already halting”, with no second exit or deadline.
-11. **`system` and `fromEnvironment` use the process instance.** Checked by identity, without halting.
+11. **`system` and `fromEnvironment` use the process instance.** Checked by identity, without halting. The test's doc
+    says why that's allowed: no test may change the process instance or halt through it, and an identity check does
+    neither.
 
 The failure policy's tests for decision 4 are listed with it.
 
