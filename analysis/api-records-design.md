@@ -1,5 +1,7 @@
 # API records: what customers compile against, recorded and checked before anything is published
 
+> **Scrapped by the owner, 30 December 2026:** no breaking-change checks on the owner's own libraries. Step 1 is removed from gradle-plugins; this design is kept for the record.
+
 > **In short:** compatibility rule 6 asks each published module to keep a record of its API, checked by every build,
 > so an API change shows in review. None of the publishing repositories has one. The K5 data-class sweep needs them
 > first, so that each batch's diff shows exactly what it removes.

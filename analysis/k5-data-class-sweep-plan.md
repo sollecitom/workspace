@@ -1,5 +1,7 @@
 # K5 data-class sweep: plan
 
+> **Dropped by the owner, 30 December 2026:** the data-class rule doesn't apply to these Kotlin libraries. This plan is kept for the record.
+
 > **In short:** swissknife and pillar publish 167 public data classes in the main sources of their published modules
 > (155 in swissknife, 12 in pillar). Compatibility rule 7 says published types are plain classes with equality written
 > by hand, so adding a property never breaks a compiled caller.
