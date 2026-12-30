@@ -177,7 +177,11 @@ It can't see these source breaks:
 2. **Top-level declarations live in their file's class:** `Foo.kt`'s top-level functions are in `FooKt`. Moving an
    extension to another file renames its class, a real binary break that the record shows as a removal and an
    addition.
-3. **Proposed policy, not adopted here:** published files with top-level declarations name their class with
+3. **Hidden constructors are kept on purpose:** when a property is added, the old constructor stays, with its
+   defaults, as `@Deprecated(level = DeprecationLevel.HIDDEN)`, so compiled callers keep linking. Each added property
+   leaves one for good. It's how compatibility is kept, not a deprecation cycle, so a record showing them is right,
+   and removing one is a binary break.
+4. **Proposed policy, not adopted here:** published files with top-level declarations name their class with
    `@file:JvmName`, so moving code between files can't break callers. It's its own decision, since it changes every
    such file.
 
