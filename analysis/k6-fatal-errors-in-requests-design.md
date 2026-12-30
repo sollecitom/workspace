@@ -176,13 +176,13 @@ row needs a cap and a test pinning it before K6 lands.
 | Reader | How it recurses | Cap | Test pinning it |
 |---|---|---|---|
 | JSON bodies (`Body.jsonObject`, `Body.jsonArray`) and the invocation-context header, through `JSONObject.parse` | org.json builds the tree recursively | Jackson's streaming check runs first, without recursion, and refuses nesting deeper than `JsonParsing.MAX_NESTING_DEPTH` (512) | exists: `JsonParsingTests` refuses depth 513. **To add:** a body 512 deep goes through the whole read path on a request thread (parsing, schema validation, deserialisation) and is answered, with no halt |
-| Schema validation of those bodies and that header (`validatedAgainstSchemaOf`, `InvocationContextHeaderValue`) | `JsonSchema.validate` re-serialises the JSON (org.json, recursively). json-sKema then re-parses it and validates it recursively | the 512 cap above is too deep: K6's build found that validating a body 512 deep against a self-referring schema overflows a request thread's stack, since validation takes several frames a level. So `JsonSchema.validate` refuses JSON nested deeper than 64 (`MAX_VALIDATED_NESTING_DEPTH`), measured without recursion, before it validates; json-sKema's own parser cap is 100,000, too deep to protect the stack | JSON 64 deep validates and 65 deep is refused, against self-referring object and array schemas on a virtual thread; through a server, bodies 64, 65, 512 and 513 deep are answered, with no halt |
-| Schema `pattern` and `format` keywords | java.util.regex recurses once per repetition of a quantified group | no pattern in the schemas has a quantified group: the only one is `^[0-9]{1,100}$`. json-sKema's `date-time` and `uri` checks use a group-free regex and `java.net.URI` | **to add:** a check that refuses a schema `pattern` with a quantified group unless the schema also has a `maxLength` of at most 1,000 characters (the probe overflowed at about 6 KB), and a test that matches the worst-case input of that length against such a pattern on a request thread, with no overflow |
+| Schema validation of those bodies and that header (`validatedAgainstSchemaOf`, `InvocationContextHeaderValue`) | `JsonSchema.validate` re-serialises the JSON (org.json, recursively). json-sKema then re-parses it and validates it recursively | the 512 cap above is too deep: K6's build found that validating a body 512 deep against a self-referring schema overflows a request thread's stack, since validation takes several frames a level. So `JsonSchema.validate` refuses JSON nested deeper than 32 (`MAX_VALIDATED_NESTING_DEPTH`), measured without recursion, before it validates; json-sKema's own parser cap is 100,000, too deep to protect the stack. The cap was 64 until review measured it: cold, validation against a self-referring schema held at 96 levels and overflowed at 112 on a 512 KiB stack, and after an earlier overflow 96 overflowed, so 64 used about 60% of the stack before the request path's own frames, with a margin that moves with JIT state. The deepest nesting any schema in the catalogue, pillar or the services allows is 12 (the services' `Arguments` bodies), with none recursive | JSON 32 deep validates and 33 deep is refused, against self-referring object and array schemas on a 512 KiB stack; through a server, bodies 32, 33, 512 and 513 deep are answered, with no halt |
+| Schema `pattern` and `format` keywords, and `patternProperties` keys | java.util.regex recurses once per repetition of a quantified group, and once per change of match width in a greedy counted range (appendix A, “Which patterns Java's regex engine repeats in a loop”) | no pattern in the schemas has a quantified group or a counted range above 100: the only one is `^[0-9]{1,100}$`, and no schema has `patternProperties`. json-sKema's `date-time` and `uri` checks use a regex whose only quantified groups are optional (`?`, which recurses once, not per repetition) and `java.net.URI` | **to add:** `BoundedRecursivePatternRule` accepts only the allow-list in appendix A (anchored, BMP literals and classes, greedy quantifiers with at most 4 of variable width, counted ranges up to 100, at most 256 characters), on every object with a `pattern` or `patternProperties` anywhere in the schema, whatever `maxLength` says; a schema the rule can't read as JSON is a violation. Tests: the rule refuses groups, alternation, flags, unanchored patterns, `[]`, counted ranges over 100, a fifth variable-width quantifier and 2,000 `[a-z]?`, wherever they sit (`$defs`, `definitions`, unknown keys, `examples`, `default`, `enum`), and accepts a 256-character pattern with 4 variable-width quantifiers and today's patterns; through `JsonSchema.validate` at the depth cap on a 512 KiB stack, the worst accepted patterns match long input with no overflow |
 | `ReasonName.FORMAT` | `(-[a-z0-9]+)*` twice; overflows at about 6 KB | **to add:** refuse a reason name longer than 128 characters before matching | **to add:** a 10 KB name is refused with `IllegalArgumentException`, not an overflow |
 | `CurrencyAmountJsonSerde`'s units (`^[0-9]{1,100}$`) | doesn't recurse: a character class, at most 100 repetitions | 100 digits | exists: `CurrencyAmountJsonSerializationTests` |
 | http4k routing (`UriTemplate`: `^(/+)?(.*?)(/+)?$`, and `([^/]+)` for each variable) | no quantified group repeats without bound | Jetty's request-header limit (8 KiB) bounds the URI | **to add:** a request with the longest path Jetty accepts is answered 404, not an overflow |
 | JWTs in pillar's gateway filters (jose4j, then `JoseJwtAdapter.claimsAsJson`) | jose4j parses with explicit stacks, not recursion. `JoseJwtAdapter` re-serialises the claims (`toJson`, recursively) before `JSONObject.parse` caps them at 512 | the 8 KiB header limit. **To confirm** in the code step whether jose4j reads the claims before verifying the signature. If it does, cap the claims' depth or size before jose4j reads them | **to add:** a token with the deepest claims an 8 KiB header can carry is refused or read, with no overflow; and, if the cap is needed, a test pinning it |
-| User-Agent headers, which pillar's gateway reads for every request (`GatewayInvocationContextFilter.kt:78`, then swissknife's `YauaaClientInfoAnalyzer`) | Yauaa parses with an ANTLR-generated recursive-descent parser, so deeply nested input such as `(((…` recurses with its size | Yauaa's default maximum User-Agent length is 2,048 characters (`UserAgentStringMatchMaker.DEFAULT_USER_AGENT_MAX_LENGTH`, Yauaa 8.4.0). **To add:** set it explicitly with `withUserAgentMaxLength`, so the cap is ours, not a library default; lower it if the test below fails at 2,048 | **to add:** deeply nested User-Agents at the cap and at Jetty's 8 KiB header limit are answered, with no halt |
+| User-Agent headers, which pillar's gateway reads for every request (`GatewayInvocationContextFilter.kt:78`, then swissknife's `YauaaClientInfoAnalyzer`) | Yauaa parses with an ANTLR-generated recursive-descent parser, which recurses with the value's bracket nesting: 512 characters of unclosed `(a/1` overflow a 512 KiB stack (236 characters did), and cost about 11 seconds of CPU on a larger stack | two caps. **Nesting:** swissknife measures the value's bracket nesting (`(`, `[` or `{` open at once, of any kind) in one pass, without recursion, before Yauaa runs, and doesn't analyse a value nested deeper than 8 (`MAXIMUM_PARSED_USER_AGENT_NESTING_DEPTH`): its client is unknown. The probe found 512 characters nested 8 deep never overflowed a 512 KiB stack and took at most 86 ms. **Length:** swissknife doesn't analyse a value longer than 512 characters (`MAXIMUM_PARSED_USER_AGENT_LENGTH`) either, checking the length itself before Yauaa runs, which keeps each parse cheap: its client is unknown. Yauaa's own maximum (2,048 by default, `UserAgentStringMatchMaker.DEFAULT_USER_AGENT_MAX_LENGTH`, Yauaa 8.4.0, set to 512 too) reports an over-long value's client as a hacker's (`setAsHacker`, attack vector “Buffer overflow”), which mislabels a legitimate long User-Agent, so the check comes first. Before K6, values over 2,048 characters read as a hacker's; now they read as unknown, like every value over 512. The trade-offs: a User-Agent nested deeper than 8 or longer than 512 characters is not analysed, so its client is unknown. Real ones are a few hundred characters long and nest a few levels at most, and the alternative is a halt | the `(a/1` shape closed and unclosed, at the nesting cap and beyond it, at the length cap and at Jetty's 8 KiB header limit, is analysed on a 512 KiB stack without throwing and within 2 seconds; a value nested one level beyond the nesting cap, and one a character beyond the length cap, are analysed as unknown |
 | Request values written to logs (`DefaultFormatToString`) | doesn't recurse: a single character class | none needed | none needed |
 | Domain deserialisers (`JsonSerde`) | they follow the type's shape, so only a type that contains itself recurses with the input | none known. **To check** in the code step: list any such type and cap its depth | one for each type found |
 
@@ -416,6 +416,103 @@ which rebase onto it.
 3. **The services:** each starter builds the process's one halter and passes it to the service factory, which passes
    it to `EndpointHttpDrivingAdapter.create`, `HealthHttpDrivingAdapter.create` and every module that runs a processor;
    the in-process tests pass a recorder.
+
+### Which patterns Java's regex engine repeats in a loop
+
+`BoundedRecursivePatternRule` failed review three times while it tried to tell safe quantified groups from unsafe ones
+(gaps in what it parsed, then per-group bounds, then `maxLength` protecting nothing while groups in sequence added up).
+A deny-list of groups was tried next, on paper, and leaked too: a greedy counted range recurses on input whose
+characters change width (below). So the rule is an allow-list, written here first to be broken on paper.
+
+**The model.** A schema `pattern`, and every `patternProperties` key, starts with `^` and may use only:
+
+1. the anchors `^` and `$`;
+2. literal characters inside the Basic Multilingual Plane (not surrogates), written as themselves or, for a
+   punctuation character, escaped with a backslash (`\.`, `\-`);
+3. character classes made only of such characters and ranges between them, with no negation (`[^…]`), no nested class
+   or intersection (`[a[b]]`, `&&`), and no predefined class or escape that stands for more than itself (`.`, `\w`,
+   `\W`, `\s`, `\S`, `\d`, `\D`, `\R`, `\X`, `\p{…}`, `\P{…}`, `\x{…}`, `\u…`);
+4. on a literal or a class, the quantifiers `*`, `+`, `?`, `{n}`, `{n,}`, and `{n,m}` with `m` at most 100, greedy
+   only (no lazy `?` or possessive `+` suffix), with at most 4 variable-width quantifiers (`*`, `+`, `?`, `{n,}`, and
+   `{n,m}` with `n < m`) in a pattern; a fixed `{n}` isn't counted.
+
+Anything else is refused: groups of every kind, alternation, flags (`(?U)`, `(?x)`), backreferences, boundaries other
+than `^` and `$`, and anything the reader doesn't recognise. A pattern is at most 256 characters long
+(`MAXIMUM_PATTERN_LENGTH`), since each atom is a node that calls the next within its own frame, so the matcher recurses
+as deep as the pattern is long: at depth 64, 2,000 optional classes overflowed every time, and 1,000 classes sometimes.
+The leading `^` keeps `find()` from retrying the match at every start position, which makes even one quantifier
+quadratic in the input's length (below). `maxLength` exempts nothing. The workspace's patterns, `^[0-9]{1,100}$` and the
+header's `^[A-Za-z0-9_-]+$`, fit.
+
+**Where it looks.** Every object anywhere in the schema's JSON with a string `pattern` or an object `patternProperties`
+is checked, data positions (`enum`, `const`, `default`, `examples`) included. A walk by keyword position isn't enough:
+json-sKema loads whatever a `$ref` points at as a schema, so `{"$ref": "#/foo/bar", "foo": {"bar": {"pattern": …}}}`,
+`#/definitions/x`, `#/examples/0`, `#/default` and `#/enum/0` all apply a pattern no keyword position reaches.
+Checking every object refuses at most a `pattern` that is only data, which is safe. A schema the rule can't read as
+JSON is a violation.
+
+**Why that's enough.** Every allowed atom matches exactly one UTF-16 unit, or nothing (a range spanning the surrogates,
+such as `[ -\uFFFF]`, matches a lone surrogate as one unit, and can't match a pair). A quantified one compiles to a
+loop: `*`, `+` and `{n,}` to `CharPropertyGreedy` (or its BMP form), which counts in one loop and backs off in another;
+`{n}` to `Curly.match`'s `for` loop; `?` to `Ques`, one frame. A greedy `{n,m}` compiles to `Curly`, whose `match0`
+recurses only when two consecutive matches differ in width, which an atom of fixed width never does, and the bound of
+100 caps it even if that reasoning were wrong. With no groups and no alternation, the matcher's recursion is as deep as
+the pattern is long, never deeper with the input.
+
+**The claim behind it,** read from JDK 25's `java.util.regex.Pattern` (`closure`, `curly`, and the nodes below):
+
+1. **Repeated in a loop, without recursing:**
+   1. a greedy `*`, `+` or `{n,}` on a character or a character class compiles to `CharPropertyGreedy` (or its BMP
+      form), which counts matches in a `while` loop and backs off in another;
+   2. lazy and possessive quantifiers on a character or class (`Curly.match1`, `Curly.match2`) loop;
+   3. `{n}` matches its `n` repetitions in a `for` loop (`Curly.match`) and then goes on;
+   4. `matcher.find()`, which json-sKema calls, tries each start position in a loop;
+   5. alternation (`Branch`), lookarounds and unquantified groups recurse only as deep as the pattern is long, not
+      with the input.
+2. **Recursing with the input:**
+   1. any quantified group: `Loop`, `LazyLoop` and `Prolog` recurse once per repetition, `GroupCurly` backs off
+      recursively, and `Ques` recurses once (bounded, but it's still a quantified group, so it's refused too);
+   2. a greedy `Curly`, which is every `{n,m}` with `n < m` on any atom, and `*`, `+` and `{n,}` on an atom that isn't
+      a character or class (`\R`, `\X`, a backreference). `Curly.match0` calls itself whenever two consecutive
+      matches differ in width. A character class that can match both a BMP character (one UTF-16 unit) and a
+      supplementary one (two), such as `.`, a negated class, `\S`, `\W`, `\D`, `\p{…}`, a class naming a character
+      above U+FFFF, or `\w` under the `U` flag, changes width on input alternating the two; `\R` matches one or two
+      units and `\X` any number.
+
+**Probes** (JDK 25, a fresh 512 KiB platform thread, `Pattern.compile(regex).matcher(input).find()`):
+
+| Pattern | Input | Result |
+|---|---|---|
+| `^(a\|b)*$` | 3,000 `a` | overflow |
+| `^.*$`, `^[a-z]{0,100000}$`, `^.{0,100000}?$`, `^.{0,100000}+$` | 30,000 characters, `a` alternating with U+1F600 (or 30,000 `a`) | matched, at most 2 ms |
+| `^.{0,100000}$`, `^[^x]{0,100000}$`, `^[a-z\x{1F600}]{0,100000}$` | `a` alternating with U+1F600, 5,000 pairs (15,000 UTF-16 units) | overflow; 3,000 pairs matched |
+| `(?U)^\w{0,100000}$` | `a` alternating with U+10400, 10,000 pairs | overflow |
+| `^\R{0,100000}$`, `^\R*$` | `\r\n\n` repeated 10,000 times (20,000 for `^\R*$`) | overflow; 5,000 repetitions matched `^\R{0,100000}$` |
+| `^\X*$` | `a` alternating with U+1F600, 10,000 pairs | overflow |
+| `^.{0,100}$` | 50 pairs | matched |
+
+**What the probes show.** A deny-list of groups alone leaves point 2.2 open: `.{0,100000}`, `[^"]{1,50000}`,
+`(?U)\w{0,100000}`, `\R*` and `\X*` overflow a fresh 512 KiB stack on 10 to 30 KB of input, less at JSON depth 64.
+(`.*` itself loops, as `CharPropertyGreedy`, but `.` is refused anyway.) The allow-list refuses every one of them,
+since none of their atoms is a fixed-width BMP literal or class.
+
+**Reading the pattern's text.** The reader accepts only what it recognises, character by character, so anything
+it misreads is refused rather than passed: a `(`, `|`, `.`, a backslash before a letter or digit, a `[` inside a class,
+a `^` right after `[`, an empty class `[]` (Java reads a leading `]` as a literal), a quantifier with nothing allowed
+before it or right after another quantifier, and a `{` that isn't a well-formed bound are each a violation.
+
+**CPU.** A pattern runs whatever `maxLength` says (json-sKema doesn't check it first), and `HttpApi` has no timeout
+that stops a running handler. Quantified characters backtrack without recursing, but optional or variable-width
+quantifiers in sequence backtrack exponentially in their number: `^` + `a?` × n + `a{n}$` on n `a` followed by `!` took
+15 ms at n = 16 and 194 ms at n = 24, roughly doubling with each `?`, and `^` + `a?` × 127 + `$`, which fits in 256
+characters, pinned a request thread effectively for ever on a 128-character value. The cap of 4 variable-width quantifiers
+per pattern bounds that to a small constant. What stays is polynomial in the input, of degree at most 4 (`^a*a*a*a*$` on a
+long run of `a` followed by `!`), and quadratic through `find()` for an unanchored pattern, which the leading `^`
+removes. That ties up a thread without halting the process, so it is outside K6; checking `maxLength` before the
+pattern runs is in the backlog as K10.
+
+**Other files.** The rule reads one schema's JSON. A `$ref` to another file isn't followed, so each file is checked on
+its own, which pillar's specification does for every schema in the catalogue.
 
 ## Appendix B: alternatives considered
 
