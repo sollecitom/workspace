@@ -134,7 +134,7 @@ Kept, with the reason in brief (details are under the library’s heading furthe
 
 1. **Jib 3.5.6** (11 December 2026). It’s still maintained, but configuration-cache support has been an open issue (#3132) since 2021, and a fix pull request (#4535) is open, last updated 12 December 2026. Our convention (/Users/msollecito/coding/workspace/gradle-plugins/components/base/src/main/kotlin/sollecitom/plugins/conventions/task/jib/JibDockerBuildConvention.kt:118) marks its tasks incompatible, which is why the services build in two Gradle invocations. `jib-core` (0.28.4, 11 December 2026) is the same engine as a library, so our own task could hold only configuration-cache-safe inputs. Dockerfile builds would lose Jib’s reproducible layering. Verdict: watch #4535, and keep the `jib-core` task in reserve for Gradle 10.
 2. **git-version 5.2.0.** Only the two services read it, for the commit hash. Verdict: drop, as in the table.
-3. **version-catalog-update 1.1.3** (23 December 2026; two releases in two months). It shares Jib’s Gradle 10 problem, which upstream is positioned to fix. Renovate would need a hosted repository. Verdict: keep.
+3. **version-catalog-update 1.1.3** (23 December 2026; two releases in two months). Its Gradle 10 problem was fixed in 1.1.3 itself (issue 192), so only Jib still blocks Gradle 10. Renovate would need a hosted repository. Verdict: keep.
 4. **The SBOM init script against the CycloneDX plugin 3.6.1.** Verdict: switch, as in the table. It removes the cache-walking POM lookup and the `--no-configuration-cache` exception.
 
 ### Libraries that are clearly fine, a line each
