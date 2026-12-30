@@ -1,5 +1,0 @@
-The pause when a one-segment topic's segment moves to a new consumer, direct: the old owner holds a backlog of three queues, handles each message in 10 ms, then acknowledges it; timed from the new consumer's start to its first message, which includes v5's backoff before it retries its refused subscribe, so read the pause as an upper bound beside the messages handled meanwhile
-
-queue | handler | pause | messages the old owner handled meanwhile | queue times handler
-100 | 10 ms | 1.6 s | 62 | 1.0 s
-1000 | 10 ms | 12.7 s | 856 | 10.0 s
