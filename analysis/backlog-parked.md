@@ -22,26 +22,6 @@
    fewer than a database pool or an ordinary burst wants. The value bound protects memory without limiting
    concurrency, and the schema-derived form never refuses a valid body.
 
-## K2: response content type, type parameter names
-
-1. **Problem.** A response without `Content-Type` falls back to the accepted type instead of failing the contract
-   check; 15 older swissknife files use single-letter type parameters.
-2. **What I'd do.** Report a missing response `Content-Type` as a contract failure in the OpenAPI validator's response
-   check, with a test per case; rename the type parameters for what they represent.
-3. **Why.** A contract test that passes a response the specification doesn't describe hides a real client break; the
-   names follow the code style.
-
-## K3: token expiry clock, BOM alignment
-
-1. **Problem.** jose4j checks a token's `exp` against the system clock while the gateway uses the injected clock, so
-   tests and the gateway's own time disagree; nothing checks that BOM-managed library families resolve to the BOM's
-   version.
-2. **What I'd do.** Pass the injected clock's time through jose4j's `setEvaluationTime` (a `JwtProcessor` API change,
-   so its callers move with it); add a build check in gradle-plugins that each BOM-managed family resolves to the BOM's
-   version.
-3. **Why.** One clock makes expiry testable and consistent; a family split across versions fails at run time, not at
-   build time.
-
 ## K7: failing response bodies
 
 1. **Problem.** A response body that fails while streaming ends the stream inside http4k's `transferTo`, so the client
@@ -174,6 +154,48 @@ Found by J10's reviewer; already on main before J10.
 3. **The consumer test helper discards any failure.** `PulsarStreamConsumerTests.collectAcknowledging` ends silently on
    any non-fatal failure, a failing `acknowledge()` included, not only the stopped consumer's. I'd rethrow anything but
    the stopped consumer's failure.
+
+## Landed after all: K2 and K3
+
+Both were listed here as parked on 30 December 2026, but the history shows each had already landed with the combined
+landing of 29 December 2026, so nothing of either is left parked (corrected 30 December 2026, 17:08 GMT). Their
+original entries follow, each with what landed.
+
+### K2: response content type, type parameter names
+
+1. **Problem.** A response without `Content-Type` falls back to the accepted type instead of failing the contract
+   check; 15 older swissknife files use single-letter type parameters.
+2. **What I'd do.** Report a missing response `Content-Type` as a contract failure in the OpenAPI validator's response
+   check, with a test per case; rename the type parameters for what they represent.
+3. **Why.** A contract test that passes a response the specification doesn't describe hides a real client break; the
+   names follow the code style.
+4. **Landed.** A response body sent without `Content-Type` is a contract failure,
+   `validation.response.contentType.missing`, while the body is still checked against the accepted type's schema
+   (swissknife `78cf20cc`, with `377c9b02` for empty streamed bodies); the 15 files' type parameters are whole words
+   (`33abf998`); merged as `05f20723`, published in swissknife 1.0.105. Two single-letter type parameters exist in
+   code written later by the JDBC work, outside K2's 15 files: `ResultRows.kt`'s private `whileReadable`
+   (/Users/msollecito/coding/workspace/swissknife/modules/sql/postgres/access/src/main/kotlin/sollecitom/libs/swissknife/sql/postgres/access/ResultRows.kt)
+   and `ResolvedConnectionDataSource.kt`'s override of JDBC's `Wrapper.unwrap`
+   (/Users/msollecito/coding/workspace/swissknife/modules/sql/postgres/connection/src/main/kotlin/sollecitom/libs/swissknife/sql/postgres/connection/ResolvedConnectionDataSource.kt).
+
+### K3: token expiry clock, BOM alignment
+
+1. **Problem.** jose4j checks a token's `exp` against the system clock while the gateway uses the injected clock, so
+   tests and the gateway's own time disagree; nothing checks that BOM-managed library families resolve to the BOM's
+   version.
+2. **What I'd do.** Pass the injected clock's time through jose4j's `setEvaluationTime` (a `JwtProcessor` API change,
+   so its callers move with it); add a build check in gradle-plugins that each BOM-managed family resolves to the BOM's
+   version.
+3. **Why.** One clock makes expiry testable and consistent; a family split across versions fails at run time, not at
+   build time.
+4. **Landed.**
+   1. The clock: `JwtProcessor.readAndVerify` takes the time to judge expiry, not-before and issued-at against, passed
+      to jose4j's `setEvaluationTime`, with one builder per verification (swissknife `8c2f4997`, `d9780438`, merged
+      `bc9fd2e8`, in 1.0.105); the gateway passes its injected clock and logs a refused token by its jose4j error codes
+      (pillar `5dbc257`, `9478dd0`, `12f12de`, `f21983f`, merged `0fee10c`, in 1.0.70).
+   2. The build check: `check` fails when a module a platform in the graph manages resolves to another version
+      (gradle-plugins `720aa1b`, `6877e81`, `65af3fb`, merged `88eae28`, in 1.0.66).
+   3. The plan's K3 row also listed dropping the validator's Swagger 2 converter: swissknife `1126be67`, in 1.0.104.
 
 ## Dropped, kept for the record
 

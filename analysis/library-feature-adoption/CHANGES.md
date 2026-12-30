@@ -1,9 +1,11 @@
 # What the library adoption work changed
 
 > Written 30 December 2026, 08:22 GMT, from the plan ([README.md](README.md)), the designs it links, and `main` of each
-> repository. It lists what has landed: swissknife up to 1.0.110, pillar up to 1.0.74, gradle-plugins up to 1.0.69,
-> and modulith-example, element-service-example and examples on those versions. Where the plan and the code disagree,
-> the code wins; the differences are listed in the last section.
+> repository; brought up to the J landing on 30 December 2026, 17:08 GMT. It lists what has landed: swissknife up to
+> 1.0.112, pillar up to 1.0.75, gradle-plugins up to 1.0.72, acme-schema-catalogue 1.0.23, and modulith-example,
+> element-service-example and examples on those versions (lattice and tools on swissknife 1.0.105). Where the plan and
+> the code disagree, the code wins; the differences are listed in the last section. A review guide, with the files to
+> read first: [REVIEW-GUIDE.md](REVIEW-GUIDE.md).
 
 The owner’s mandate was to switch the libraries in groups 1 and 2, and to use the up-to-date patterns of the libraries
 we keep, with every behaviour kept or made strictly better. The Pulsar move is the largest change and gets the most
@@ -41,10 +43,12 @@ space.
 2. **Fatal failures on requests halt the process (K6):** one halter per process, given to every server and processor.
 3. **Caps on recursive readers (K5, K6, K11):** deep JSON, deep JWT claims, schema nesting and long User-Agents are
    bounded before they can overflow a request thread.
-4. **YAML configuration in its own module (K9):** starters that read no YAML lose Jackson 2, SnakeYAML and
-   kotlin-reflect.
-5. **The failure policy everywhere (J1 to J4, J6 to J8):** broad catches go through `catchingFailures` and
-   `suspendCatchingFailures`, so fatal failures and cancellation are never swallowed.
+4. **YAML configuration in its own module (K9):** our configuration code no longer brings Jackson 2, SnakeYAML and
+   kotlin-reflect to starters that read no YAML (Pulsar v5’s client brings Jackson 2 and SnakeYAML back into the
+   service images, section 15).
+5. **The failure policy everywhere (J1 to J10):** broad catches go through `catchingFailures` and
+   `suspendCatchingFailures`, so fatal failures and cancellation are never swallowed, and `verifyFailurePolicy` keeps
+   new code on them.
 6. **Build logic (G1, H, K4):** releases are adopted only after seven days; test images are pinned by digest.
 7. **JDBC follow-ups and Flyway follow-ups (L2):** a refused task fails its caller; the element service image carries no
    migrator code.
@@ -560,8 +564,13 @@ What changes for callers:
 2. **Ambiguous IPv4 forms stay refused** (`127.1`, `2130706433`, `0177.0.0.1`), which `InetAddress.ofLiteral` alone
    would accept.
 3. **The gateway’s token cache expires entries on the clock the gateway is given,** not on `System.nanoTime`.
-4. Guava is out of every image. It left the OpenAPI validator’s classpath too once the Swagger 2 converter went
-   (section 9).
+4. **Guava left our own code and builds,** and the OpenAPI validator’s classpath too once the Swagger 2 converter went
+   (section 9); `bcpkix` and `bcutil` left swissknife, which uses only `bcprov`. **But Pulsar v5’s unshaded client
+   brings them back into the service images as its own dependencies:** `pulsar-client-original` and `pulsar-common`
+   5.0.2 declare Guava, and `pulsar-client-original` and `pulsar-client-messagecrypto-bc` declare `bcpkix-jdk18on`
+   (which brings `bcutil`). The element and modulith images built at the J landing hold `guava-33.7.2-jre`,
+   `bcpkix-jdk18on` and `bcutil-jdk18on` 1.86 (read from their Jib layers). swissknife’s catalog still declares `guava`, with no build
+   using it.
 
 Design: [alternatives.md](alternatives.md) (section “Guava 33.8.0 and Caffeine”).
 
@@ -764,8 +773,12 @@ K6 halts on a `StackOverflowError`, so every reader that recurses over request i
 1. **K5 (swissknife 1.0.107):** Jetty’s own error page, which showed the failure’s class and message and Jetty’s
    version, is replaced by the fixed problem body; numbers written as text are bounded before parsing, whose cost grows
    with the square of their length.
-2. **K6’s precondition (1.0.108):** JSON Schema validation refuses JSON nested deeper than 64 before validating; JWT
-   claims nested deeper than 512 are refused, measured without recursion.
+2. **K6’s precondition (1.0.108):** JSON Schema validation refuses JSON nested deeper than 32 before validating
+   (`JsonSchema.MAX_VALIDATED_NESTING_DEPTH`, measured without recursion). It is one cap: swissknife `9032c427` set it
+   at 64, and `348d4580` lowered the same constant to 32, since at 64 validation used about 60% of a 512 KiB stack and
+   the deepest a workspace schema allows is 12. Separately, strict JSON parsing refuses nesting deeper than 512
+   (`JsonParsing.MAX_NESTING_DEPTH`) for every body it reads, validated or not. JWT claims nested deeper than 512 are
+   refused, measured without recursion.
 3. **K11 (1.0.109, pillar 1.0.73):** schemas are checked free of `$ref` cycles and within validation’s depth (32 value
    levels, 64 steps, 10,000 paths, 16 paths to the same values); a schema pattern may use one variable-width quantifier,
    so matching stays linear; User-Agent analysis is capped at 256 characters and 48 punctuation characters, and at most
@@ -788,7 +801,11 @@ fun StandardEnvironment.fromYamlFile(path: Path): Environment
 
 What changes for callers:
 
-1. The four starters change nothing; their images lose the YAML jars, the migrator images all 7.5 MB.
+1. The four starters change nothing. Our configuration code no longer brings the YAML jars, and the migrator images
+   lose all 7.5 MB. The service images don’t: Pulsar v5’s unshaded client brings Jackson 2 (`pulsar-common` declares
+   `jackson-databind`) and SnakeYAML (through `jackson-dataformat-yaml`) back as its own dependencies; the element and
+   modulith images built at the J landing hold `jackson-databind` 2.23 and `snakeyaml` 2.7 (read from their Jib layers).
+   K9’s problem types are data classes again since swissknife 1.0.111 (`2b5216fc`).
 2. A caller that reads YAML adds `configuration-yaml` and turns each file into a source.
 3. A YAML source that can’t be read is refused as a `ConfigurationRefused` naming the source, line and column; an empty
    document holds no settings; two keys naming one setting are refused (`SetTwiceInSource`).
@@ -796,7 +813,7 @@ What changes for callers:
 
 Design: [../k9-yaml-configuration-design.md](../k9-yaml-configuration-design.md).
 
-## 16. The failure policy everywhere (J1 to J4, J6 to J8)
+## 16. The failure policy everywhere (J1 to J10)
 
 A hand-written catch-all is where fatal failures and cancellation get lost: pillar’s processor retried an
 `OutOfMemoryError` for ever, and `runCatching` swallowed interruptions. A new module, `kotlin-failure-policy`, holds the
@@ -827,6 +844,16 @@ What changes for callers:
 2. The `…OrFailure` functions keep their outcomes without a catch-all; the log formats read failures through the
    helpers.
 3. Tests capture failures through the policy (J8); a claim that something escapes every catch uses `assertFailure`.
+4. **J5 (pillar 1.0.75):** the event processor’s last resort goes through `suspendCatchingEverything`, so a fatal
+   failure halts it even while it’s being stopped, and the halt reads the failure through `description()` (pillar
+   `4ad71fa`, `70f6e6f`).
+5. **J9 (gradle-plugins 1.0.72):** `verifyFailurePolicy` refuses code that bypasses the failure policy in every Kotlin
+   source set, and a dropped result is a compile error (gradle-plugins `52b5847`, `f5ecf90`).
+6. **J10 (swissknife 1.0.112):** `suspendRethrowingAfter`, the coroutine form of `rethrowingAfter`, and the sites the
+   Pulsar and JDBC work added: a transaction rolls back through it, so a fatal rollback failure is thrown instead of
+   hidden (`5ebeca50`); the producer’s failure translation, the Postgres readiness check and a cursor’s close go
+   through the policy (`c2e13d07`, `b0777ac1`, `62436375`); `Message.keyOrFailure()` builds its result without a catch
+   (`bddc3ae3`).
 
 Design: [../failure-policy-sweep-design.md](../failure-policy-sweep-design.md).
 
@@ -841,7 +868,16 @@ Design: [../failure-policy-sweep-design.md](../failure-policy-sweep-design.md).
 3. **K4:** the Postgres, Pulsar, Keycloak and NATS test images are pinned by digest; daemon JDKs come from Homebrew
    instead of an unchecked download; the update summary lists held-back releases.
 4. **For Pulsar v5:** gradle-plugins 1.0.67 to 1.0.69 give `netty-tcnative` a floor of its own (2.0.87.Final, with its
-   CVE review), since the `io.netty` floor no longer covers it.
+   CVE review), since the `io.netty` floor no longer covers it; the `io.netty` floor itself rose to 4.2.20.Final
+   (GHSA-6xv6-9mgg-mfvc, 1.0.67).
+5. **Netty alignment (gradle-plugins 1.0.71):** the Kotlin library convention aligns every `io.netty` 4.x module on
+   one version, the highest the graph asks for, since Pulsar v5’s `async-http-client` kept `netty-codec-http2` at
+   4.2.21.Final beside 4.2.22.Final (`4a9c58b`).
+6. **K3 and K2 (landed 29 December 2026, though the plan listed them as parked until 30 December 2026, 17:08 GMT):**
+   `check` fails when a module a platform in the graph manages resolves to another version (gradle-plugins 1.0.66);
+   `JwtProcessor.readAndVerify` takes the time to judge a token against, so the gateway verifies on its injected clock
+   (swissknife 1.0.105, pillar 1.0.70); a response body without `Content-Type` is a contract failure (swissknife
+   1.0.105). Commits: the plan’s K2 and K3 rows.
 
 Sources: [alternatives.md](alternatives.md), [language-build-test.md](language-build-test.md), and the plan’s rows G, H
 and K4.
@@ -850,14 +886,14 @@ and K4.
 
 ## Parked, dropped, scrapped, and still to come
 
-1. **Parked by the owner (30 December 2026):** K-a (memory held by requests in flight), K2, K3 (the token-expiry clock
-   and BOM alignment), K7, K8, K10, K12 and F2 (Pulsar follow-ups). What I’d do with each is in
-   [../backlog-parked.md](../backlog-parked.md).
+1. **Parked by the owner (30 December 2026):** K-a (memory held by requests in flight), K7, K8, K10, K12 and F2
+   (Pulsar follow-ups). What I’d do with each is in [../backlog-parked.md](../backlog-parked.md). K2 and K3 were
+   listed here too, but had already landed (section 17, item 6).
 2. **Dropped:** K13 and K14 (warming the User-Agent analyser, a pool for analyses); the K5 data-class sweep.
-3. **Scrapped:** API records. Its first step is on gradle-plugins main (1.0.68) and is removed in a later release.
-4. **Still to come:** J5 (the processor’s outer loop onto the failure policy), J9 and J10 (the build check refusing a
-   new broad catch, and the sites Pulsar and JDBC added); aligning the Netty modules Pulsar v5 brings; K9’s problem types
-   back to data classes.
+3. **Scrapped:** API records. Its first step shipped in gradle-plugins 1.0.68 and was removed in 1.0.70 (`a23e6a7`),
+   with the Kotlin release hold.
+4. **Still to come:** nothing from the goal. J5, J9 and J10 landed (section 16), the Netty modules are aligned
+   (section 17, item 5), and K9’s problem types are data classes again (section 15).
 
 ## Differences between the plan and the code
 
@@ -866,13 +902,14 @@ and K4.
 2. **The partition-assignment-aware consumer was kept.** Row F still says it waits on the owner for its deletion; row P
    records the owner keeping it, and the code has it.
 3. **Change J is not “not started”:** J1, J1b, J1c, J2, J3, J4, J6, J7 and J8 are on main (the plan’s own landing note
-   says so). J5, J9 and J10 are not.
+   says so). J5, J9 and J10 followed at 10:21 GMT the same day (section 16).
 4. **JDBC steps 3 to 6 have landed;** row M says they are queued. The R2DBC modules are deleted, and the architecture
    check counts HikariCP as SQL (gradle-plugins 1.0.65).
 5. **B, H and N have shipped;** rows B and H say running or in review, row N “ships with the next release” (it shipped in
    1.0.101).
 6. **Row P’s items are on main,** not queued: the size limit, chunking off and the Swagger 2 drop.
-7. **The Swagger 2 converter is gone** (swissknife 1.0.104) though row K3, which lists it, is parked.
+7. **The Swagger 2 converter is gone** (swissknife 1.0.104), and so is the rest of row K3, which the plan marked parked
+   until 30 December 2026, 17:08 GMT; the row now records it as landed.
 8. **Pillar’s factories default to swissknife’s customisations.** The Pulsar design kept their `{ this }` default,
    which left Pulsar’s own; pillar changed it in its Pulsar step 9 follow-ups.
 9. **The shared consumers’ KDoc says each topic prefetches 10 messages,** but the code passes the options’
