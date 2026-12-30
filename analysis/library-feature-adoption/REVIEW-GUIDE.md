@@ -5,7 +5,7 @@
 > Where the plan and the code disagree, this guide follows the code and says so. CHANGES.md has the code examples
 > (before and after); this guide doesn’t repeat them and links to its sections instead.
 > The design notes, spike and benchmark reports and upstream drafts were deleted on 30 December 2026 once finished;
-> links to them point to workspace commit , which still has them.
+> links to them point to workspace commit `5387af2`, which still has them.
 
 Every repository’s `main` now carries the library switches the owner asked for: Liquibase became Flyway; R2DBC, Spring
 and Reactor became JDBC with HikariCP on virtual threads; the Pulsar client moved from v4 to v5 on native scalable
