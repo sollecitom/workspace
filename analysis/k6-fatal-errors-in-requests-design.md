@@ -182,7 +182,7 @@ row needs a cap and a test pinning it before K6 lands.
 | `CurrencyAmountJsonSerde`'s units (`^[0-9]{1,100}$`) | doesn't recurse: a character class, at most 100 repetitions | 100 digits | exists: `CurrencyAmountJsonSerializationTests` |
 | http4k routing (`UriTemplate`: `^(/+)?(.*?)(/+)?$`, and `([^/]+)` for each variable) | no quantified group repeats without bound | Jetty's request-header limit (8 KiB) bounds the URI | **to add:** a request with the longest path Jetty accepts is answered 404, not an overflow |
 | JWTs in pillar's gateway filters (jose4j, then `JoseJwtAdapter.claimsAsJson`) | jose4j parses with explicit stacks, not recursion. `JoseJwtAdapter` re-serialises the claims (`toJson`, recursively) before `JSONObject.parse` caps them at 512 | the 8 KiB header limit. **To confirm** in the code step whether jose4j reads the claims before verifying the signature. If it does, cap the claims' depth or size before jose4j reads them | **to add:** a token with the deepest claims an 8 KiB header can carry is refused or read, with no overflow; and, if the cap is needed, a test pinning it |
-| User-Agent headers, which pillar's gateway reads for every request (`GatewayInvocationContextFilter.kt:78`, then swissknife's `YauaaClientInfoAnalyzer`) | Yauaa parses with an ANTLR-generated recursive-descent parser, which recurses with the value's bracket nesting: 512 characters of unclosed `(a/1` overflow a 512 KiB stack (236 characters did), and cost about 11 seconds of CPU on a larger stack | two caps. **Nesting:** swissknife measures the value's bracket nesting (`(`, `[` or `{` open at once, of any kind) in one pass, without recursion, before Yauaa runs, and doesn't analyse a value nested deeper than 8 (`MAXIMUM_PARSED_USER_AGENT_NESTING_DEPTH`): its client is unknown. The probe found 512 characters nested 8 deep never overflowed a 512 KiB stack and took at most 86 ms. **Length:** Yauaa's default maximum is 2,048 characters (`UserAgentStringMatchMaker.DEFAULT_USER_AGENT_MAX_LENGTH`, Yauaa 8.4.0); swissknife sets it to 512 (`MAXIMUM_PARSED_USER_AGENT_LENGTH`), which keeps each parse cheap. Yauaa doesn't parse a longer value and reports its client as a hacker's (`setAsHacker`, attack vector “Buffer overflow”), not as unknown. The trade-offs: a User-Agent nested deeper than 8 is not analysed, so its client is unknown, and one of 513 to 2,048 characters is reported as a hacker's. Real ones are a few hundred characters long and nest a few levels at most, and the alternative is a halt | the `(a/1` shape closed and unclosed, at the nesting cap and beyond it, at the length cap and at Jetty's 8 KiB header limit, is analysed on a 512 KiB stack without throwing and within 2 seconds; a value nested one level beyond the cap is analysed as unknown |
+| User-Agent headers, which pillar's gateway reads for every request (`GatewayInvocationContextFilter.kt:78`, then swissknife's `YauaaClientInfoAnalyzer`) | Yauaa parses with an ANTLR-generated recursive-descent parser, which recurses with the value's bracket nesting: 512 characters of unclosed `(a/1` overflow a 512 KiB stack (236 characters did), and cost about 11 seconds of CPU on a larger stack | two caps. **Nesting:** swissknife measures the value's bracket nesting (`(`, `[` or `{` open at once, of any kind) in one pass, without recursion, before Yauaa runs, and doesn't analyse a value nested deeper than 8 (`MAXIMUM_PARSED_USER_AGENT_NESTING_DEPTH`): its client is unknown. The probe found 512 characters nested 8 deep never overflowed a 512 KiB stack and took at most 86 ms. **Length:** swissknife doesn't analyse a value longer than 512 characters (`MAXIMUM_PARSED_USER_AGENT_LENGTH`) either, checking the length itself before Yauaa runs, which keeps each parse cheap: its client is unknown. Yauaa's own maximum (2,048 by default, `UserAgentStringMatchMaker.DEFAULT_USER_AGENT_MAX_LENGTH`, Yauaa 8.4.0, set to 512 too) reports an over-long value's client as a hacker's (`setAsHacker`, attack vector “Buffer overflow”), which mislabels a legitimate long User-Agent, so the check comes first. Before K6, values over 2,048 characters read as a hacker's; now they read as unknown, like every value over 512. The trade-offs: a User-Agent nested deeper than 8 or longer than 512 characters is not analysed, so its client is unknown. Real ones are a few hundred characters long and nest a few levels at most, and the alternative is a halt | the `(a/1` shape closed and unclosed, at the nesting cap and beyond it, at the length cap and at Jetty's 8 KiB header limit, is analysed on a 512 KiB stack without throwing and within 2 seconds; a value nested one level beyond the nesting cap, and one a character beyond the length cap, are analysed as unknown |
 | Request values written to logs (`DefaultFormatToString`) | doesn't recurse: a single character class | none needed | none needed |
 | Domain deserialisers (`JsonSerde`) | they follow the type's shape, so only a type that contains itself recurses with the input | none known. **To check** in the code step: list any such type and cap its depth | one for each type found |
 
@@ -421,14 +421,32 @@ which rebase onto it.
 
 `BoundedRecursivePatternRule` failed review three times while it tried to tell safe quantified groups from unsafe ones
 (gaps in what it parsed, then per-group bounds, then `maxLength` protecting nothing while groups in sequence added up).
-So it was replaced with a simpler model, written here first to be broken on paper.
+A deny-list of groups was tried next, on paper, and leaked too: a greedy counted range recurses on input whose
+characters change width (below). So the rule is an allow-list, written here first to be broken on paper.
 
-**The model.** A schema `pattern`, and every `patternProperties` key, may not apply a quantifier (`*`, `+`, `?`,
-`{n}`, `{n,}`, `{n,m}`, greedy, lazy or possessive) to a group of any kind: capturing, non-capturing, named, atomic,
-a lookaround or a flag group. Quantifiers on single characters and character classes stay allowed (`^[0-9]{1,100}$`,
-`^[A-Za-z0-9_-]+$`). `maxLength` exempts nothing. The rule walks the schema by keyword position (the keywords whose
-values are schemas), so a property named `enum`, `default` or `pattern` is still checked, and data under `enum`,
-`const`, `default` and `examples` is not.
+**The model.** A schema `pattern`, and every `patternProperties` key, may use only:
+
+1. the anchors `^` and `$`;
+2. literal characters inside the Basic Multilingual Plane (not surrogates), written as themselves or, for a
+   punctuation character, escaped with a backslash (`\.`, `\-`);
+3. character classes made only of such characters and ranges between them, with no negation (`[^…]`), no nested class
+   or intersection (`[a[b]]`, `&&`), and no predefined class or escape that stands for more than itself (`.`, `\w`,
+   `\W`, `\s`, `\S`, `\d`, `\D`, `\R`, `\X`, `\p{…}`, `\P{…}`, `\x{…}`, `\u…`);
+4. on a literal or a class, the quantifiers `*`, `+`, `?`, `{n}`, `{n,}`, and `{n,m}` with `m` at most 100, greedy
+   only (no lazy `?` or possessive `+` suffix).
+
+Anything else is refused: groups of every kind, alternation, flags (`(?U)`, `(?x)`), backreferences, boundaries other
+than `^` and `$`, and anything the reader doesn't recognise. `maxLength` exempts nothing. The workspace's patterns,
+`^[0-9]{1,100}$` and the header's `^[A-Za-z0-9_-]+$`, fit. The rule walks the schema by keyword position (the keywords
+whose values are schemas), so a property named `enum`, `default` or `pattern` is still checked, and data under `enum`,
+`const`, `default` and `examples` is not. A schema it can't read as JSON is a violation.
+
+**Why that's enough.** Every allowed atom matches exactly one UTF-16 unit, or nothing. A quantified one compiles to a
+loop: `*`, `+` and `{n,}` to `CharPropertyGreedy` (or its BMP form), which counts in one loop and backs off in another;
+`{n}` to `Curly.match`'s `for` loop; `?` to `Ques`, one frame. A greedy `{n,m}` compiles to `Curly`, whose `match0`
+recurses only when two consecutive matches differ in width, which an atom of fixed width never does, and the bound of
+100 caps it even if that reasoning were wrong. With no groups and no alternation, the matcher's recursion is as deep as
+the pattern is long, never deeper with the input.
 
 **The claim behind it,** read from JDK 25's `java.util.regex.Pattern` (`closure`, `curly`, and the nodes below):
 
@@ -462,26 +480,15 @@ values are schemas), so a property named `enum`, `default` or `pattern` is still
 | `^\X*$` | `a` alternating with U+1F600, 10,000 pairs | overflow |
 | `^.{0,100}$` | 50 pairs | matched |
 
-**So the model as decided leaves one hole: point 2.2.** It allows `.{0,100000}`, `[^"]{1,50000}` and `\R*`, which
-overflow a fresh 512 KiB stack on 10 to 30 KB of input, less at JSON depth 64. No schema in the workspace has one.
-**Proposed** (for the lead to decide, not in the model yet), two more clauses, both read from the pattern's text:
+**What the probes show.** A deny-list of groups alone leaves point 2.2 open: `.{0,100000}`, `[^"]{1,50000}`,
+`(?U)\w{0,100000}`, `\R*` and `\X*` overflow a fresh 512 KiB stack on 10 to 30 KB of input, less at JSON depth 64.
+(`.*` itself loops, as `CharPropertyGreedy`, but `.` is refused anyway.) The allow-list refuses every one of them,
+since none of their atoms is a fixed-width BMP literal or class.
 
-1. a counted range with an upper bound (`{n,m}`) allows at most 100 repetitions, on any atom: the recursion is then at
-   most 100 frames deep. `{n}` and `{n,}` are unaffected, since `{n}` loops and a greedy `{n,}` on a character or
-   class is `CharPropertyGreedy`;
-2. `\R` and `\X` take no quantifier allowing more than 100 repetitions (`*`, `+`, `{n,}`).
-
-The workspace's one pattern, `^[0-9]{1,100}$`, passes both. A schema wanting `[a-z]{1,255}` writes `^[a-z]+$` with
-`maxLength: 255`.
-
-**Reading the pattern's text.** Refusing too much is safe and refusing too little isn't, so the reader errs towards
-refusing:
-
-1. an escape (`\x`) consumes the next character, and `\Q…\E` quotes everything up to `\E`;
-2. inside a character class, nesting is counted (Java allows `[a[b]]` and `[a&&[^b]]`), and a `]` right after `[` or
-   `[^` is literal;
-3. a pattern turning on comments mode (`x` in an embedded flag, as in `(?x)` or `(?ix:`) is refused, since whitespace
-   and `#` comments may then sit between a group and its quantifier.
+**Reading the pattern's text.** The reader accepts only what it recognises, character by character, so anything
+it misreads is refused rather than passed: a `(`, `|`, `.`, a backslash before a letter or digit, a `[` inside a class,
+a `^` right after `[`, a quantifier with nothing allowed before it or right after another quantifier, and a `{` that
+isn't a well-formed bound are each a violation.
 
 **What it doesn't cover:** CPU. Quantified characters in sequence backtrack polynomially (`^a*a*a*a*$` on a long run
 of `a` followed by `b` is O(n⁴)) without recursing. That ties up a request thread but doesn't halt the process, so it
