@@ -178,7 +178,7 @@ build logic that changes what the images hold, and licence policy.
     and /Users/msollecito/coding/workspace/pillar/modules/web/api/gateway/src/main/kotlin/sollecitom/libs/pillar/web/api/gateway/GatewayTokenVerifier.kt
     1. What: `readAndVerify` takes the time to judge expiry against, so the gateway verifies on its injected clock;
        one jose4j builder per verification; a refused token is logged by jose4j’s error codes, never its message
-       (which repeats the claims). The plan lists this as parked K3; it landed (section 13).
+       (which repeats the claims). The plan listed this as parked K3 until 30 December 2026, 17:08 GMT; it landed (section 13).
     2. Why: a published API change on the authentication path.
 29. /Users/msollecito/coding/workspace/swissknife/modules/web/api/domain/src/main/kotlin/sollecitom/libs/swissknife/web/api/domain/failure/HttpFailure.kt
     1. What: new (K-b). Every 4xx and 5xx body is an RFC 9457 problem with a stable reason name; unknown bodies read
@@ -217,8 +217,8 @@ Commits are short hashes per repository, the main ones first; “and fixes” me
    4. Pillar’s factories default to swissknife’s customisations: a new subscription starts from the earliest message.
    5. Pulsar v5’s client is unshaded, so its own dependencies are back in the service images: the element and
       modulith images built at the J landing hold `guava-33.7.2-jre`, `bcpkix-jdk18on` and `bcutil-jdk18on` 1.86,
-      `jackson-databind` 2.23 and `snakeyaml` 2.7 (read from their Jib layers). CHANGES.md sections 4 and 15 still
-      say Guava, and the YAML jars, are out of the images; that held until Pulsar v5 landed.
+      `jackson-databind` 2.23 and `snakeyaml` 2.7 (read from their Jib layers). Our own code and builds no longer
+      bring them; CHANGES.md sections 4 and 15 say so.
 5. **Commits:**
    1. swissknife: steps 1–4 `a43f1517`, `b1b49d6d`, `3c9bb9e4`, `d21182c8` (merged `b4b29987`); step 5 `001ea2d2`;
       step 6 `1d507508`; step 7 `2cf57424` (client), `f849e6d2` (producer), `aee3f65e` (consumer); step 8 `72d1bea5`;
@@ -295,7 +295,7 @@ Commits are short hashes per repository, the main ones first; “and fixes” me
 3. **Strictly better:** an IPv6 client no longer gets 400 from the gateway; IP literals over 64 characters or with an
    IPv6 group over four digits are refused; the token cache expires on the gateway’s clock.
 4. **Changed:** a Swagger 2 specification is refused (all 14 workspace specifications were 3.1).
-5. **Not as the plan states:** Pulsar v5 brings Guava, `bcpkix` and `bcutil` back into the service images
+5. **Back in the images through Pulsar:** Pulsar v5 brings Guava, `bcpkix` and `bcutil` back into the service images
    (section 1, item 4.5); swissknife’s catalog still declares `guava` 33.8.0-jre with no build using it.
 6. **Commits:**
    1. swissknife: `bde2150f`, `6beb7b39`, `a005b348`, `67d4aae6`, `1126be67`; git-version `f2a95aef`.
@@ -431,18 +431,18 @@ Commits are short hashes per repository, the main ones first; “and fixes” me
    Design: [../k9-yaml-configuration-design.md](../k9-yaml-configuration-design.md); CHANGES.md section 15.
 3. **Strictly better:** an unreadable YAML source is refused naming source, line and column; two keys naming one
    setting are refused.
-4. **Not as the plan states:** the migrator images lose those jars; the service images carry Jackson 2 and SnakeYAML
+4. **Back in the images through Pulsar:** the migrator images lose those jars; the service images carry Jackson 2 and SnakeYAML
    again through Pulsar v5 (section 1, item 4.5).
 5. **Commits:** swissknife `acd8d25c`, `bf873776`, `7c5a1ac5`, `7d56c986`; problem types back to data classes
    `2b5216fc` (1.0.111).
 
-### 13. JWT clock, BOM alignment, content type, type parameters (K2, K3), landed though the plan says parked
+### 13. JWT clock, BOM alignment, content type, type parameters (K2, K3), landed though the plan said parked
 
 1. **What:**
    1. K3: `JwtProcessor.readAndVerify` takes the time to judge expiry, not-before and issued-at against; the gateway
       passes its injected clock; one jose4j builder per verification; the gateway logs a refused token by its error
       codes, never jose4j’s message; a `check` task fails when a module a BOM in the graph manages resolves to another
-      version (gradle-plugins 1.0.65 and 1.0.66).
+      version (gradle-plugins 1.0.66).
    2. K2: a response body without `Content-Type` is a contract failure (`validation.response.contentType.missing`);
       single-letter type parameters renamed in 15 files.
 2. **Why:** jose4j read the system clock while the gateway used the injected one; a BOM family split across versions
@@ -493,8 +493,8 @@ The window the owner asked about opens with a separate pass, from modulith-examp
 
 ### Version list (the “Record the … publication” commits)
 
-1. gradle-plugins: 1.0.63 (G1, B, H), 1.0.64 (publication gate), 1.0.65 (HikariCP as SQL, BOM alignment), 1.0.66
-   (K3, K4), 1.0.67 (Netty floors), 1.0.68 (API records step 1, later removed), 1.0.69, 1.0.70 (Jib, API records
+1. gradle-plugins: 1.0.63 (G1, B, H), 1.0.64 (publication gate), 1.0.65 (HikariCP as SQL), 1.0.66
+   (K3’s BOM alignment check, K4), 1.0.67 (Netty floors), 1.0.68 (API records step 1, later removed), 1.0.69, 1.0.70 (Jib, API records
    removed), 1.0.71 (Netty alignment), 1.0.72 (J9).
 2. swissknife: 1.0.99 (Flyway), 1.0.100 (A), 1.0.101 (Jackson CVEs, N), 1.0.102 (G2), 1.0.103 (log escaping),
    1.0.104 (Swagger 2 out), 1.0.105 (JDBC, J1–J4, J8, Pulsar steps 1–4, K2–K4), 1.0.106 (K-b, refused dispatch),
@@ -507,7 +507,7 @@ The window the owner asked about opens with a separate pass, from modulith-examp
 
 1. Parked by the owner as outside the goal, each with what we’d do and why: K-a, K7, K8, K10, K12 and F2, the J5 and
    J10 reviewers’ findings already on main, and the J9 empty-handler gap: [../backlog-parked.md](../backlog-parked.md).
-   Its K2 and K3 entries describe problems that have since been fixed (section 13).
+   Its K2 and K3 entries now sit under “Landed after all” (section 13).
 2. API records (AR): scrapped by the owner; step 1 shipped in gradle-plugins 1.0.68 and was removed in 1.0.70:
    [../api-records-design.md](../api-records-design.md).
 3. K5’s data-class sweep: dropped (the data-class rule belongs to another project); plan kept in
