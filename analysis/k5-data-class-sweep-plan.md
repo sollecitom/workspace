@@ -83,7 +83,23 @@ choice itself is staged:
 | 2. Companion factories, with an internal or private constructor | a factory gains an overload, or a parameter with a default plus `@JvmOverloads` | every caller that constructs a converted type moves to the factory in the same batch that hides the constructor. Tests construct these types widely, so each batch grows, or it's split in two (add factories and move callers, then hide constructors) |
 | 3. Builders | a builder gains a setter | as option 2, and heavier for small values |
 
-I recommend option 1. It costs nothing now. It keeps the types' construction as readable as today. And the API
+**Decided: option 1, with the hidden-constructor rule** (lead's decision, after the API records review, 30 December
+2026). Many constructors already have default parameters (`Pagination.Arguments` has `continuationToken = null`),
+and old callers that omitted such an argument link to the compiler's synthetic constructor
+(`<init>(int, String, int, DefaultConstructorMarker)`). So:
+
+1. **When a property is added, the old constructor stays with its defaults,** marked
+   `@Deprecated(level = DeprecationLevel.HIDDEN)`. Kotlin calls then resolve to the new primary constructor, with no
+   ambiguity, and the old JVM signatures, the synthetic `$default` one included, stay for compiled callers. Dropping the
+   defaults instead would remove the synthetic constructor (a binary break), and keeping a visible one would make calls
+   that omit arguments ambiguous (a compile error).
+2. **The API records enforce it:** they flag a removed constructor. Hidden declarations compile as synthetic, so the API
+   records' functional tests include one confirming that a hidden constructor and its generated default constructor
+   still appear in the record.
+3. **The trade-off, stated in the convention guide:** each added property leaves one hidden constructor in the class
+   for good. That's how compatibility is kept, not a deprecation cycle: they're never removed.
+
+Why option 1. It costs nothing now. It keeps the types' construction as readable as today. And the API
 records make the one rule it depends on, never removing a constructor, a build failure rather than a review point.
 Option 2 suits types whose construction should be validated or hidden anyway, and can be chosen for those one at a
 time.
