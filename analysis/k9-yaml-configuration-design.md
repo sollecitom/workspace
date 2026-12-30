@@ -20,31 +20,22 @@
 > from other dependencies. A caller that reads YAML adds `configuration-yaml`, an import, and turns its files into
 > sources.
 >
-> **Two decisions are the owner's** (below): whether an empty YAML document reads as no settings, and what happens
-> when two keys in one file name the same setting. Until they're taken, the change keeps today's behaviour for both.
+> **The owner's decisions** (below): an empty YAML document reads as no settings, and two keys in one file that name
+> the same setting are refused.
 
-## Decisions for the owner
+## Decisions taken
 
-**1\* An empty file, a comment-only file and a `null` document.** Today all three fail: the first two throw
-Jackson's `MismatchedInputException`, and a document that is just `~` or `null` throws a `NullPointerException`.
+The review left two choices to the owner, and both are taken.
 
-1. **Read them as no settings (the reviewer's recommendation, and mine).** YAML treats an empty stream as a valid
-   document, and a file with every line commented out is a normal state. A required setting still fails, as a
-   `MissingValue`, so nothing is silently accepted that matters.
-2. **Keep refusing them,** as a `ConfigurationRefused` saying the source “holds no settings”. This keeps today's
-   accepted set exactly.
-
-Until decided, the code takes option 2, since it changes only the form of today's failure.
-
-**2\* Two keys in one file that name the same setting,** such as `server_port: 1` beside `server: {port: 2}`. Today
-the flattened pairs go through `java.util.Properties`, and http4k folds them in `Hashtable` order. So the hash decides
-which one wins, not the file: the reviewer's probe gives `1` in either file order.
-
-1. **Refuse it (the reviewer's recommendation, and mine),** with the existing `ConfigurationProblem.SetTwice` naming
-   both keys. Today's result is arbitrary, so refusing it costs nobody a working configuration.
-2. **Keep today's winner,** by copying the `Properties` step exactly.
-
-Until decided, the code takes option 2, which keeps “exactly as today”. Either is a few lines in one function.
+1. **An empty file, a comment-only file and a `null` document read as no settings.** Today the first two throw
+   Jackson's `MismatchedInputException`, and a document that is just `~` or `null` throws a `NullPointerException`.
+   YAML treats an empty stream as a valid document, and a file with every line commented out is a normal state. A
+   required setting still fails, as a `MissingValue`, so nothing that matters is silently accepted.
+2. **Two keys in one file that name the same setting are refused,** such as `server_port: 1` beside
+   `server: {port: 2}`. The refusal is a `ConfigurationRefused` with the existing `ConfigurationProblem.SetTwice`,
+   naming both keys as the file spells them. Today the flattened pairs go through `java.util.Properties`, and http4k
+   folds them in `Hashtable` order, so the hash decides which one wins, not the file. Refusing an arbitrary result
+   costs nobody a working configuration.
 
 ## Why
 
@@ -105,8 +96,8 @@ object StandardEnvironment {
    treatment.
 4. **`sources` is a list of `Environment`s,** not of files. Its role is “where else this process's configuration
    comes from”, so a YAML file, a secrets store or a test's map all fit without changing the signature.
-5. **What leaves the module:** `fromYaml`, `fromYamlResource`, the YAML flattening, the file-taking entry point, and
-   the `http4k-format-jackson-yaml` and `resource-utils` dependencies.
+5. **What leaves the module:** `fromYaml`, `fromYamlResource`, the YAML flattening, the file-taking entry point (which
+   moves to the YAML module), and the `http4k-format-jackson-yaml` and `resource-utils` dependencies.
 
 ### 2. `configuration-yaml`: the same YAML, read the same way
 
@@ -119,6 +110,7 @@ sets their versions, and a comment in the build file says so.
 fun StandardEnvironment.fromYamlFile(path: Path): Environment
 fun StandardEnvironment.fromYamlResource(resourceName: String): Environment
 fun StandardEnvironment.fromYaml(input: InputStream, source: String): Environment
+operator fun StandardEnvironment.invoke(additionalExternalConfigFiles: List<File>, defaultConfiguration: Environment = Environment.EMPTY): Environment
 ```
 
 1. **The same parser, the same mapper and the same flattening.** http4k's `JacksonYaml` reads the text, with its own
@@ -129,21 +121,24 @@ fun StandardEnvironment.fromYaml(input: InputStream, source: String): Environmen
    4. every scalar becomes its `toString()`.
 2. **The document is read as `Any?`,** through the same `JacksonYaml`, and then classified by what comes back:
    1. a map is the settings;
-   2. `null` is an empty, comment-only or `null` document (owner decision 1);
+   2. `null` is an empty, comment-only or `null` document, which holds no settings;
    3. anything else is refused: its top level isn't a map of settings.
 
    It isn't read as a tree (`readTree`), since Jackson 2's node factory can strip trailing zeros from a decimal, which
    would change values.
-3. **Keys colliding after normalisation** get today's winner, through the same `Properties` step, until owner
-   decision 2 is taken.
+3. **Two keys that name the same setting are refused,** as `SetTwice`, once the document is flattened and before
+   anything is returned. Keys are compared by swissknife's normalised name, the same one every lookup uses.
 4. **It returns a swissknife `Environment`,** so the module needs nothing of http4k's `Environment`.
 5. **The calls keep their shape:** `StandardEnvironment.fromYaml…` become extensions of the same object, so a caller
    adds the dependency and an import.
-6. **The file-taking entry point goes.** A caller passes `files.map(StandardEnvironment::fromYamlFile)` as `sources`.
-   The useful function, reading a YAML file, stays as `fromYamlFile`, so the owner's rule (below) is kept. Kept as an
-   extension `invoke`, it would be a second signature for a one-liner. Its overload resolution would rest on Kotlin's
-   member-over-extension rule, which the reviewer confirmed by compiling, but which a reader has to know. And the test
-   overload, with `jvmProperties` and `variables`, couldn't follow it.
+6. **The file-taking entry point stays, in the YAML module,** as a convenience over `fromYamlFile`, under the owner's
+   rule (below). `StandardEnvironment(files, defaults)` is an extension `invoke`, and it's
+   `StandardEnvironment(files.map { StandardEnvironment.fromYamlFile(it.toPath()) }, defaults)`. The reviewer compiled
+   the overloads with Kotlin 2.5.0, without warnings:
+   1. `StandardEnvironment()`, `StandardEnvironment(emptyList())` and a list of sources resolve to the member;
+   2. a list of files, with or without defaults, resolves to the extension;
+   3. the member test overload, with `jvmProperties` and `variables`, takes sources, so code passing files there maps
+      them with `fromYamlFile` (section 5).
 7. **`fromYaml` takes a `source` name,** used only in the refusal below. A stream has no name of its own.
    `fromYamlFile` passes the file's path, and `fromYamlResource` the resource's name.
 8. **`fromYamlFile` is new,** and takes a `Path`. Today a file was read only inside `StandardEnvironment`.
@@ -165,9 +160,8 @@ configuration failure looks unlike every other one.
    refusal never carries the parser's text:
    1. `NOT_YAML`: it isn't valid YAML;
    2. `NOT_A_MAP`: its top level isn't a map of settings;
-   3. `NO_SETTINGS`: it's empty, holds only comments, or is a `null` document (while owner decision 1 is open);
-   4. `TOO_LARGE`: it's over Jackson's size or nesting limits (`StreamConstraintsException`);
-   5. `CANNOT_OPEN`: the file or resource can't be opened.
+   3. `TOO_LARGE`: it's over Jackson's size or nesting limits (`StreamConstraintsException`);
+   4. `CANNOT_OPEN`: the file or resource can't be opened.
 3. **It prints as** `'config/service.yml' can't be read as configuration at line 3, column 1: it isn't valid YAML`.
    Line and column are absent when no one locates the problem.
 4. **Line and column come from SnakeYAML's problem mark** when the failure is caused by a `MarkedYAMLException`,
@@ -184,7 +178,7 @@ configuration failure looks unlike every other one.
 
    Naming the wrong line is worse than naming none. `MarkedYAMLException` reaches the module's compile classpath with
    SnakeYAML, through http4k.
-5. **No cause is attached.** The parser's messages quote the file's text: SnakeYAML's include the line's snippet, and
+5. **The parser's message is never printed, and no cause is attached.** The parser's messages quote the file's text: SnakeYAML's include the line's snippet, and
    a top-level scalar's mismatch quotes the value. Any logger prints a cause chain, so a secret in the file would
    reach the logs. The right line and column, and the reason, are enough to find the problem.
 6. **Each source is refused on its own.** A caller reading several files, one `fromYamlFile` at a time, learns of the
@@ -196,11 +190,13 @@ configuration failure looks unlike every other one.
       the two cases where Jackson's location is wrong, and one where both agree;
    2. a top-level list and a top-level scalar are each refused as `NOT_A_MAP`, without the scalar's value in the
       message;
-   3. an empty file, a comment-only file and a `null` document are each refused as `NO_SETTINGS` (until owner
-      decision 1);
-   4. a missing file, a missing resource and a resource named as a URL that can't be opened are each refused as
+   3. an empty file, a comment-only file, a `~` document and a `null` document each read as no settings, and a
+      required setting then fails as `MissingValue`;
+   4. two keys naming the same setting (`server_port` and `server.port`) are refused as `SetTwice`, naming both;
+   5. a missing file, a missing resource and a resource named as a URL that can't be opened are each refused as
       `CANNOT_OPEN`;
-   5. a document over Jackson's nesting limit is refused as `TOO_LARGE`.
+   6. a document over Jackson's nesting limit is refused as `TOO_LARGE`;
+   7. through the file-taking entry point, a malformed second file is refused naming that file.
 
 ### 4. The build check
 
@@ -231,8 +227,7 @@ output.
       today's code gives for the same file: nested maps, a list, a `null`, a boolean, a float with a trailing zero
       (`1.50`), an exponent (`1e3`) and an integer larger than a `Long`. The last three would change silently if the
       mapper were swapped or the document read as a tree;
-   3. two keys colliding after normalisation give today's winner (until owner decision 2);
-   4. duplicate keys in one map: the later wins, as today.
+   3. duplicate keys in one map: the later wins, as today, since the parser keeps the last.
 
 ### 6. Docs
 
@@ -295,21 +290,20 @@ The design was reviewed at `b985273`. Its four required findings are folded in a
 1. SnakeYAML's problem mark for line and column;
 2. the moved tests calling the member with `fromYamlFile` sources;
 3. the `null` document read as `Any?` and classified;
-4. colliding keys, now owner decision 2.
+4. colliding keys, refused by the owner's decision.
 
 The reviewer's recommendations taken:
 
-1. the file-taking extension dropped;
-2. `Path`, UTF-8 and the closed stream stated;
-3. the reason as an enum, with its own phrase for size and nesting limits;
-4. URL-form resources;
-5. no direct Jackson or SnakeYAML declaration;
-6. YAML and `kotlin-reflect` refused by the check;
-7. values a source lacks skipped;
-8. `resource-utils` dropped;
-9. the extra flattening cases.
+1. `Path`, UTF-8 and the closed stream stated;
+2. the reason as an enum, with its own phrase for size and nesting limits;
+3. URL-form resources;
+4. no direct Jackson or SnakeYAML declaration;
+5. YAML and `kotlin-reflect` refused by the check;
+6. values a source lacks skipped;
+7. `resource-utils` dropped;
+8. the extra flattening cases.
 
-Not taken now: sources that keep their name, so an unknown key could name the file that set it. That waits for a real
+Not taken: dropping the file-taking entry point, which stays under the owner's rule. Not taken now: sources that keep their name, so an unknown key could name the file that set it. That waits for a real
 need (principle 7).
 
 ## Rollout
