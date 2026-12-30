@@ -84,6 +84,39 @@ never `0`.
 6. Each setting changes what it names (configuration rule 5), and a bad value (a bare number, `0`, an unknown case)
    is a named start-up problem.
 
+### Measured: what a bound would protect (30 December 2026)
+
+Measured without changing anything, so the owner decides with numbers. The shapes are element's production chart
+(4 CPUs, 4,096 MB) and both services' JVM flags (`-XX:MaxRAMPercentage=70`, ZGC, compact object headers). The tools
+were two single-file Java programs: Jetty 12.1.13 built as `jettyLoomServer` builds it, and org.json 20261213 parsing
+the body a request reads.
+
+1. **Request threads: no bound.** Each request runs on its own virtual thread. With 1,000 requests arriving together
+   and a handler that blocks, all 1,000 were in the handler at once. Jetty's platform pool stayed at 46 threads
+   (minimum 8, maximum 200, 1 acceptor, 2 selectors with 4 CPUs) and played no part in the bound.
+2. **Heap: 2.87 GB.** 70% of the 4,096 MB limit gives a maximum heap of 2,868,903,936 bytes, as the JVM reports it.
+   The heap starts at the JVM's default, 1.5625% of the limit (about 64 MB), and grows. modulith-example has no chart,
+   so its heap is 70% of whatever memory its container gets.
+3. **One 1 MiB body shaped `[{},{},…]` holds about 28 MiB.**
+   1. The body is 349,525 empty objects. Parsed, it holds 27,996,979 bytes: **26.7 times the body**.
+   2. The buffered bytes and the decoded text add about 1.7 MB.
+   3. In all, 29,674,700 bytes a request, 28.3 times the body.
+   4. Under G1, which compresses references, the tree is 20.7 times the body. ZGC can't compress references, so the
+      services pay the larger figure. The earlier estimate of about 23 times sat between the two.
+   5. Not counted: schema validation, which writes the tree out as text again and has json-sKema parse it into a tree
+      of its own. That adds more per request on endpoints that validate, so the real figure is higher.
+4. **About 96 such requests at once exhaust the heap,** about 2.8 GB of parse trees from about 100 MB of bodies in
+   flight. Today that ends the process: the images run with `-XX:+ExitOnOutOfMemoryError`, so every request in flight
+   fails and the pod restarts. The depth and number caps (K5, K6) don't help, since the shape is wide, not deep.
+5. **The default this design proposed is about 28 times too generous for this shape.** “A quarter of the maximum heap
+   divided by `request.body.max.size`” gives 684 concurrent requests with this heap. At 28.3 MiB each, that's about
+   20 GB, 7 times the whole heap. A bound that keeps the worst body shape within a quarter of the heap divides
+   by the parse-tree factor too: 2,868,903,936 / 4 / (28.3 × 1 MiB), about **24 requests at once**. That's far fewer
+   than a database pool or a modest burst wants, which is the trade-off behaviour change 1 names.
+6. **What else would bound it.** A smaller `request.body.max.size` shrinks every term in proportion. Alternatively, a
+   cap on the number of values in one body, checked by the strict JSON pass before org.json builds its tree, bounds
+   the tree itself (349,525 values here) without bounding concurrency.
+
 ### Behaviour changes (K-a)
 
 1. A request beyond the bound waits up to 1 s, then gets 503 (today: always admitted). **Not strictly better**: a burst
