@@ -436,12 +436,20 @@ characters change width (below). So the rule is an allow-list, written here firs
    only (no lazy `?` or possessive `+` suffix).
 
 Anything else is refused: groups of every kind, alternation, flags (`(?U)`, `(?x)`), backreferences, boundaries other
-than `^` and `$`, and anything the reader doesn't recognise. `maxLength` exempts nothing. The workspace's patterns,
-`^[0-9]{1,100}$` and the header's `^[A-Za-z0-9_-]+$`, fit. The rule walks the schema by keyword position (the keywords
-whose values are schemas), so a property named `enum`, `default` or `pattern` is still checked, and data under `enum`,
-`const`, `default` and `examples` is not. A schema it can't read as JSON is a violation.
+than `^` and `$`, and anything the reader doesn't recognise. A pattern is at most 256 characters long
+(`MAXIMUM_PATTERN_LENGTH`), since each atom is a node that calls the next within its own frame, so the matcher recurses
+as deep as the pattern is long: at depth 64, 2,000 optional classes overflowed every time, and 1,000 classes sometimes.
+`maxLength` exempts nothing. The workspace's patterns, `^[0-9]{1,100}$` and the header's `^[A-Za-z0-9_-]+$`, fit.
 
-**Why that's enough.** Every allowed atom matches exactly one UTF-16 unit, or nothing. A quantified one compiles to a
+**Where it looks.** Every object anywhere in the schema's JSON with a string `pattern` or an object `patternProperties`
+is checked, data positions (`enum`, `const`, `default`, `examples`) included. A walk by keyword position isn't enough:
+json-sKema loads whatever a `$ref` points at as a schema, so `{"$ref": "#/foo/bar", "foo": {"bar": {"pattern": …}}}`,
+`#/definitions/x`, `#/examples/0`, `#/default` and `#/enum/0` all apply a pattern no keyword position reaches.
+Checking every object refuses at most a `pattern` that is only data, which is safe. A schema the rule can't read as
+JSON is a violation.
+
+**Why that's enough.** Every allowed atom matches exactly one UTF-16 unit, or nothing (a range spanning the surrogates,
+such as `[ -\uFFFF]`, matches a lone surrogate as one unit, and can't match a pair). A quantified one compiles to a
 loop: `*`, `+` and `{n,}` to `CharPropertyGreedy` (or its BMP form), which counts in one loop and backs off in another;
 `{n}` to `Curly.match`'s `for` loop; `?` to `Ques`, one frame. A greedy `{n,m}` compiles to `Curly`, whose `match0`
 recurses only when two consecutive matches differ in width, which an atom of fixed width never does, and the bound of
@@ -487,12 +495,14 @@ since none of their atoms is a fixed-width BMP literal or class.
 
 **Reading the pattern's text.** The reader accepts only what it recognises, character by character, so anything
 it misreads is refused rather than passed: a `(`, `|`, `.`, a backslash before a letter or digit, a `[` inside a class,
-a `^` right after `[`, a quantifier with nothing allowed before it or right after another quantifier, and a `{` that
-isn't a well-formed bound are each a violation.
+a `^` right after `[`, an empty class `[]` (Java reads a leading `]` as a literal), a quantifier with nothing allowed
+before it or right after another quantifier, and a `{` that isn't a well-formed bound are each a violation.
 
-**What it doesn't cover:** CPU. Quantified characters in sequence backtrack polynomially (`^a*a*a*a*$` on a long run
-of `a` followed by `b` is O(n⁴)) without recursing. That ties up a request thread but doesn't halt the process, so it
-is outside K6; a request timeout or a `maxLength` bounds it.
+**What it doesn't cover:** CPU. A pattern runs whatever `maxLength` says (json-sKema doesn't check it first), and
+`HttpApi` has no timeout that stops a running handler, so nothing bounds it today. Quantified characters backtrack
+polynomially without recursing: through `find()`, even one quantifier is O(n²) (unanchored `[a-z]+$` took 95 ms on
+10 KB and 1,075 ms on 40 KB, so minutes on 1 MB), and several in sequence are worse. That ties up a request thread
+but doesn't halt the process, so it is outside K6. Checking `maxLength` before the pattern runs is in the backlog.
 
 **Other files.** The rule reads one schema's JSON. A `$ref` to another file isn't followed, so each file is checked on
 its own, which pillar's specification does for every schema in the catalogue.
