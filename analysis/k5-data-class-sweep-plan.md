@@ -13,8 +13,8 @@
 >    owner's call (decision 1 below).
 >
 > The sweep runs in ten batches by module. Five touch nothing in flight and can start now. The other five wait for K6,
-> Pulsar or K9 to land, since those change the same files. Up to eight data classes that the in-flight branches add would
-> join the batches unless their own branches convert them first (decision 2).
+> Pulsar or K9 to land, since those change the same files. K9 made its new types plain classes; K6's and Pulsar's new
+> data classes join their module's batch (decision 2). API records and an equality-checking helper come first.
 
 Surveyed at swissknife `f92c006c` and pillar `acd616e` (main), with the callers searched in swissknife, pillar,
 element-service-example, modulith-example, examples and lattice.
@@ -32,9 +32,11 @@ outside compiles against.” Its reason is that adding a property to a data clas
    a currency) may stay a data class, with the reason in its KDoc.”
 2. **Convert all 167.** Rule 7 stays absolute, at the cost of hand-written equality for 22 types that won't change.
 
-The sweep doesn't depend on this: the 22 are listed apart, and whichever is chosen applies to them alone.
+The sweep doesn't depend on this: the 22 are listed apart, and whichever is chosen applies to them alone. Until the
+owner answers (lead's decision, 30 December 2026), the 22 come last within each of batches 1 to 5, so a batch can stop
+before them, or take them in, without reordering anything else.
 
-**2\* The data classes the in-flight branches add.**
+**2. The data classes the in-flight branches add (decided by the lead, 30 December 2026).**
 
 | Branch | Type | Module |
 |---|---|---|
@@ -44,9 +46,12 @@ The sweep doesn't depend on this: the 22 are listed apart, and whichever is chos
 | K9 | `ConfigurationProblem.UnreadableSource` and its `Position` | configuration-domain |
 | Pulsar | `Releasing`, `Skip` and `Retry` (visibility to check; private ones don't count) | pulsar modules |
 
-I'd ask each branch to write its new types as plain classes in its next fix round. That costs a few lines each and
-stops the sweep chasing a moving target. The alternative is that they join the batch for their module. This is
-proposed, not made: it widens each running job, which is the lead's call.
+K9 wasn't running, so its new types (`UnreadableSource`, `Position`, and the later `SetTwiceInSource`) became plain
+classes on its own branch. K6's and Pulsar's join the batch for their module, so no running job widens:
+
+1. `Counted` and `Halt` join batch 1 (core-domain, and core-test-utils, which batch 1 takes in for them);
+2. `BoundedRecursivePatternRule.Violation` joins batch 7 (json-utils);
+3. Pulsar's three join batch 8, if they're public.
 
 ## How each type changes
 
@@ -82,12 +87,12 @@ proposed, not made: it widens each running job, which is the lead's call.
 ## Risks and opportunities, ranked
 
 1. **No API record exists yet (rule 6).** Neither library keeps the binary and source API records rule 6 asks for. With
-   them, each batch's diff would show exactly the `copy` and `componentN` functions it removes, and nothing else. I'd
-   land the records before batch 1, as their own change. Without them, a reviewer has to infer the API change from the
-   source.
+   them, each batch's diff would show exactly the `copy` and `componentN` functions it removes, and nothing else.
+   **Decided:** the records land before batch 1, as their own change, designed in `api-records-design.md`.
 2. **Equality by hand can drift.** A hand-written `equals` that misses a property passes every test that doesn't vary
    it. Each batch's review checks the property lists. A small test per batch, comparing values that differ in each
-   property in turn, would catch a miss. It's cheap to write once as a test helper in `test-utils`.
+   property in turn, would catch a miss. **Decided:** the helper is written in batch 1, in `test-utils`, and every
+   later batch uses it for the types it converts.
 3. **Customers' `copy` calls break at compile time,** not silently. The workspace's callers are all listed, and outside
    callers get a compile error naming the removed function. That's the right failure, and a release note per batch
    names the types.
@@ -103,15 +108,16 @@ plain class whose callers in the workspace change, named.
 
 ### Batch 1: Leaf values, touched by nothing in flight
 
+Also in this batch: the equality-checking test helper in `test-utils`, and K6's `Counted` (core-domain) and `Halt`
+(core-test-utils) once K6 has landed, or in a follow-up batch if it hasn't.
+
 Data classes: 28. Kept: 14. Plain classes: 13. Plain classes whose callers change: 1.
 
 | Type | Module | Category | Why, and the callers that change |
 |---|---|---|---|
-| `GenericCurrencyAmount` | swissknife `core-domain` | 1 | an amount is its units in a currency, by definition |
 | `Inline` | swissknife `core-domain` | 2 | it gains fields |
 | `Remote` | swissknife `core-domain` | 2 | it gains fields |
 | `InstanceInfo` | swissknife `core-domain` | 2 | it gains fields |
-| `Simple` | swissknife `core-domain` | 1 | a version that is one name |
 | `Semantic` | swissknife `core-domain` | 2 | it gains fields |
 | `Page` | swissknife `pagination-domain` | 2 | pagination gains fields, such as a sort field or links |
 | `Arguments` | swissknife `pagination-domain` | 2 | pagination gains fields, such as a sort field or links |
@@ -120,16 +126,18 @@ Data classes: 28. Kept: 14. Plain classes: 13. Plain classes whose callers chang
 | `Failed` | swissknife `readiness-domain` | 2 | a failure gains detail, such as its cause |
 | `SqlConnectionOptions` | swissknife `sql-domain` | 3 | connection options gain fields; `copy(schemeLessURI = …)` in six swissknife tests: `FlywayDatabaseMigratorTests.kt:111`, `AccessTestSupport.kt:84`, `SqlCancellationTests.kt:270`, `ResolvedPostgresConnectionTests.kt:132` and `:305`, `PostgresFlywayMigratorTests.kt:158` |
 | `SqlClientSettings` | swissknife `sql-postgres-access` | 2 | settings grow |
+| `TransactionDefinition` | swissknife `sql-postgres-access` | 2 | settings grow |
+| `DockerImage` | swissknife `security-scan` | 2 | a scan result gains fields as the scanner's report does |
+| `Vulnerability` | swissknife `security-scan` | 2 | a scan result gains fields as the scanner's report does |
+| `GenericCurrencyAmount` | swissknife `core-domain` | 1 | an amount is its units in a currency, by definition |
+| `Simple` | swissknife `core-domain` | 1 | a version that is one name |
 | `Configured` | swissknife `sql-postgres-access` | 1 | one setting's chosen value |
 | `Configured` | swissknife `sql-postgres-access` | 1 | one setting's chosen value |
 | `Limited` | swissknife `sql-postgres-access` | 1 | one setting's chosen value |
 | `Limited` | swissknife `sql-postgres-access` | 1 | one setting's chosen value |
 | `Configured` | swissknife `sql-postgres-access` | 1 | one setting's chosen value |
 | `TypedNull` | swissknife `sql-postgres-access` | 1 | a null of one column type |
-| `TransactionDefinition` | swissknife `sql-postgres-access` | 2 | settings grow |
 | `Entity` | swissknife `sql-postgres-pagination-utils` | 1 | a row is its primary key and its value |
-| `DockerImage` | swissknife `security-scan` | 2 | a scan result gains fields as the scanner's report does |
-| `Vulnerability` | swissknife `security-scan` | 2 | a scan result gains fields as the scanner's report does |
 | `AvroSchemaName` | swissknife `avro-schema-repository-domain` | 1 | Avro's full name is a namespace and a name |
 | `FirstBytesAfter` | swissknife `test-utils` | 1 | a relay's pace is its one timing |
 | `EachChunkAfter` | swissknife `test-utils` | 1 | a relay's pace is its one timing |
@@ -166,14 +174,14 @@ Data classes: 32. Kept: 4. Plain classes: 25. Plain classes whose callers change
 | `FederatedSession` | swissknife `correlation-core-domain` | 2 | the domain model grows |
 | `InvocationContext` | swissknife `correlation-core-domain` | 2 | the domain model grows |
 | `IdempotencyContext` | swissknife `correlation-core-domain` | 2 | the domain model grows |
-| `BooleanToggleValue` | swissknife `correlation-core-domain` | 1 | a toggle's identity and its value |
-| `DecimalToggleValue` | swissknife `correlation-core-domain` | 1 | a toggle's identity and its value |
-| `EnumToggleValue` | swissknife `correlation-core-domain` | 1 | a toggle's identity and its value |
-| `IntegerToggleValue` | swissknife `correlation-core-domain` | 1 | a toggle's identity and its value |
 | `Toggles` | swissknife `correlation-core-domain` | 2 | the domain model grows |
 | `ExternalInvocationTrace` | swissknife `correlation-core-domain` | 2 | the domain model grows |
 | `InvocationTrace` | swissknife `correlation-core-domain` | 3 | the domain model grows; `copy()` in swissknife's `TraceTests.kt:24` |
 | `Trace` | swissknife `correlation-core-domain` | 2 | the domain model grows |
+| `BooleanToggleValue` | swissknife `correlation-core-domain` | 1 | a toggle's identity and its value |
+| `DecimalToggleValue` | swissknife `correlation-core-domain` | 1 | a toggle's identity and its value |
+| `EnumToggleValue` | swissknife `correlation-core-domain` | 1 | a toggle's identity and its value |
+| `IntegerToggleValue` | swissknife `correlation-core-domain` | 1 | a toggle's identity and its value |
 
 ### Batch 3: Cryptography and swissknife's JWT settings
 
@@ -181,7 +189,6 @@ Data classes: 13. Kept: 2. Plain classes: 8. Plain classes whose callers change:
 
 | Type | Module | Category | Why, and the callers that change |
 |---|---|---|---|
-| `KeyPair` | swissknife `cryptography-domain` | 1 | a private key and its public key, by definition |
 | `KeyPairArguments` | swissknife `cryptography-domain` | 2 | arguments and metadata gain fields as algorithms do |
 | `Signature` | swissknife `cryptography-domain` | 3 | arguments and metadata gain fields as algorithms do; `copy` in `CryptographyTestSpecification.kt:130` |
 | `Metadata` in `Signature.kt` | swissknife `cryptography-domain` | 3 | arguments and metadata gain fields as algorithms do; `copy` in `CryptographyTestSpecification.kt:130` |
@@ -193,6 +200,7 @@ Data classes: 13. Kept: 2. Plain classes: 8. Plain classes whose callers change:
 | `SymmetricKeyWithEncapsulation` | swissknife `cryptography-domain` | 3 | arguments and metadata gain fields as algorithms do; destructured in `CryptographyTestSpecification.kt:42` (a published test specification's main source) |
 | `KeyArguments` | swissknife `cryptography-domain` | 2 | arguments and metadata gain fields as algorithms do |
 | `Configuration` in `JwtProcessor.kt` | swissknife `jwt-domain` | 2 | claims and settings grow with the protocol |
+| `KeyPair` | swissknife `cryptography-domain` | 1 | a private key and its public key, by definition |
 | `StringOrURI` | swissknife `jwt-domain` | 1 | JWT's StringOrURI is one string |
 
 ### Batch 4: Schema checkers, outside K6's files
