@@ -1,0 +1,24 @@
+Consumer throughput on one segment by receive queue size, after a warm-up, receiving and acknowledging each message of a backlog, payloads of random bytes, ZLIB
+Round trip of one synchronous send: direct 3.99 ms; through the proxy with 1 ms added each way 8.81 ms
+
+path | payload | queue | messages | messages a second | share of 1,000 on the same path | payload memory per segment at L = 5 MiB, (Q + 2)·L
+direct | 512 B | 10 | 20000 | 18,659/s | 8% | 60.00 MiB
+direct | 512 B | 1000 | 20000 | 223,386/s | 100% | 5010.00 MiB
+1 ms each way | 512 B | 10 | 5000 | 1,682/s | 1% | 60.00 MiB
+1 ms each way | 512 B | 25 | 5000 | 4,105/s | 3% | 135.00 MiB
+1 ms each way | 512 B | 50 | 5000 | 8,590/s | 6% | 260.00 MiB
+1 ms each way | 512 B | 100 | 5000 | 15,573/s | 11% | 510.00 MiB
+1 ms each way | 512 B | 200 | 5000 | 26,801/s | 20% | 1010.00 MiB
+1 ms each way | 512 B | 1000 | 5000 | 135,518/s | 100% | 5010.00 MiB
+5 ms each way | 512 B | 10 | 2000 | 713/s | 1% | 60.00 MiB
+5 ms each way | 512 B | 1000 | 2000 | 118,896/s | 100% | 5010.00 MiB
+direct | 4.0 KiB | 10 | 20000 | 10,719/s | 37% | 60.00 MiB
+direct | 4.0 KiB | 1000 | 20000 | 28,851/s | 100% | 5010.00 MiB
+1 ms each way | 4.0 KiB | 10 | 5000 | 1,418/s | 3% | 60.00 MiB
+1 ms each way | 4.0 KiB | 25 | 5000 | 3,365/s | 7% | 135.00 MiB
+1 ms each way | 4.0 KiB | 50 | 5000 | 7,505/s | 16% | 260.00 MiB
+1 ms each way | 4.0 KiB | 100 | 5000 | 13,183/s | 28% | 510.00 MiB
+1 ms each way | 4.0 KiB | 200 | 5000 | 20,138/s | 43% | 1010.00 MiB
+1 ms each way | 4.0 KiB | 1000 | 5000 | 47,055/s | 100% | 5010.00 MiB
+5 ms each way | 4.0 KiB | 10 | 2000 | 668/s | 1% | 60.00 MiB
+5 ms each way | 4.0 KiB | 1000 | 2000 | 56,495/s | 100% | 5010.00 MiB

@@ -1,0 +1,14 @@
+Consumer throughput on one segment, receiving and acknowledging each message of a backlog, payloads of random bytes, ZLIB as swissknife's producers send
+Round trip of one synchronous send: direct 5.64 ms, through the proxy 5.05 ms
+Round trip through the proxy with 1 ms added each way: 10.15 ms
+Round trip through the proxy with 5 ms added each way: 20.01 ms
+
+path | payload | messages | v5 at 1,000 | v5 at 10 | 10 against 1,000 | adapter at 10
+direct | 512 B | 20000 | 79,961/s | 12,770/s | 16% | 10,920/s
+1 ms each way | 512 B | 5000 | 105,475/s | 1,721/s | 2% | 1,623/s
+5 ms each way | 512 B | 2000 | 122,553/s | 696/s | 1% | 684/s
+direct | 4.0 KiB | 20000 | 52,405/s | 11,591/s | 22% | 8,371/s
+1 ms each way | 4.0 KiB | 5000 | 48,484/s | 1,510/s | 3% | 1,546/s
+5 ms each way | 4.0 KiB | 2000 | 48,317/s | 640/s | 1% | 669/s
+
+Reading a received message's position, over 2000 received messages: toByteArray() 145 ns, consumedPosition() (toByteArray, framing, v4 ID) 222 ns
