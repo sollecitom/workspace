@@ -5,13 +5,12 @@
 > Jetty handler that hands such a failure to the process's one `ProcessHalter`, as the message processors already do,
 > and lets Jetty answer the request as it does now.
 >
-> Three decisions are taken (below, with their reasons):
+> Four decisions are taken (below, with their reasons):
 >
 > 1. a `StackOverflowError` stays fatal, once every recursive reader of request input has a cap;
 > 2. the first halt wins, process-wide;
-> 3. the halter is a required input of `HttpApi` and of the service factories, so no test can exit the JVM.
->
-> One question is still open: should a fatal failure that a library wraps count as fatal?
+> 3. the halter is a required input of `HttpApi` and of the service factories, so no test can exit the JVM;
+> 4. a fatal failure carried inside one of the JDK's four transport wrappers counts as fatal, everywhere.
 
 ## The problem
 
@@ -115,32 +114,43 @@ and the test fails if anything was recorded. `HttpApi`'s `onFatalFailure` is req
 2. **A required input can't be left out.** This is the reason the handler is preferred to a filter, so it applies to
    the handler's own input too.
 
-## Open question: a fatal failure wrapped by a library
+### 4. A fatal failure carried by a JDK transport wrapper counts as fatal
 
-A library may wrap a fatal failure, for example in a `CompletionException`. The policy looks only at the outermost
-failure, so `catchAndLogErrors` answers it as a plain 500, and nothing halts. The same holds on the messaging path.
+**Decision:** a failure counts as fatal when it's fatal itself, or when it's a `CompletionException`,
+`ExecutionException`, `InvocationTargetException` or `UndeclaredThrowableException` whose cause counts, following
+those four wrappers only. No other wrapper, and no other cause, makes a failure fatal.
+
+**What it changes:** the policy's one `isFatal`. So `catchingFailures` rethrows such a wrapper, and every broad catch
+acts on it, for every caller, the messaging path included. Today the policy looks only at the outermost failure: a
+`CompletionException` around a `NoClassDefFoundError` is answered as a plain 500 by `catchAndLogErrors`, or retried by
+a processor, and nothing halts.
+
+**Reasons:**
+
+1. **It's strictly better.** A fatal failure that was only carried across a thread boundary is still fatal. The four
+   wrappers exist only to carry a failure across a boundary (a future, a reflective call, a proxy) and say nothing of
+   their own, so their cause is what happened.
+2. **Walking every cause would restart on contained failures.** Libraries deliberately convert fatal failures they
+   have contained. For example, org.json catches its own `StackOverflowError` and throws a `JSONException` with it as
+   the cause (`JSONTokener.nextValue`). Following only the four wrappers leaves such a conversion non-fatal.
+3. **The cost is known:** a wrapper type a library defines for the same purpose is missed. That's the same as today.
+
+The options considered:
 
 | Option | What counts as fatal | Cost |
 |---|---|---|
 | 1. Leave it | only a fatal failure itself | wrapped fatal failures keep the process serving |
-| 2. Unwrap the JDK's transport wrappers (recommended) | a fatal failure, or a `CompletionException`, `ExecutionException`, `InvocationTargetException` or `UndeclaredThrowableException` whose cause counts, following such wrappers only | a wrapper type defined by a library is missed |
-| 3. Walk every cause | any failure with a fatal failure anywhere in its causes | halts on failures a library deliberately recovered from (below) |
+| 2. Unwrap the JDK's transport wrappers (chosen) | a fatal failure, or one of the four wrappers whose cause counts, following such wrappers only | a wrapper type defined by a library is missed |
+| 3. Walk every cause | any failure with a fatal failure anywhere in its causes | halts on failures a library deliberately recovered from |
 
-**Recommendation: option 2.**
+It lands in K6's swissknife step, with tests for:
 
-1. **These wrappers say nothing of their own.** The four types exist only to carry a failure across a boundary (a
-   future, a reflective call, a proxy), so their cause is what happened.
-2. **Option 3 restarts on contained failures.** Libraries deliberately convert fatal failures they have contained. For
-   example, org.json catches its own `StackOverflowError` and throws a `JSONException` with it as the cause
-   (`JSONTokener.nextValue`). Walking every cause would halt on that.
-3. **It belongs in the policy.** The change goes into the policy's one `isFatal`, so `catchingFailures` rethrows such
-   a wrapper and every broad catch (HTTP and messaging) acts the same.
-4. **It needs its own tests.** It changes the policy for every caller, so it would land in K6's swissknife step with
-   tests for:
-   - each wrapper type;
-   - a wrapper of a wrapper;
-   - a cycle among causes, walked through the policy's cycle-safe `causes`;
-   - a library's own wrapper, which stays non-fatal.
+1. each wrapper type around each kind of fatal failure;
+2. a wrapper of a wrapper;
+3. a cycle among the wrappers' causes, walked through the policy's cycle-safe `causes`;
+4. a wrapper around a non-fatal failure, which stays non-fatal;
+5. a library's own wrapper around a fatal failure, which stays non-fatal;
+6. `catchingFailures` rethrowing a wrapped fatal failure, as it rethrows a bare one.
 
 ## Precondition: every recursive reader of request input is capped
 
@@ -156,7 +166,7 @@ row needs a cap and a test pinning it before K6 lands.
 | `ReasonName.FORMAT` | `(-[a-z0-9]+)*` twice; overflows at about 6 KB | **to add:** refuse a reason name longer than 128 characters before matching | **to add:** a 10 KB name is refused with `IllegalArgumentException`, not an overflow |
 | `CurrencyAmountJsonSerde`'s units (`^[0-9]{1,100}$`) | doesn't recurse: a character class, at most 100 repetitions | 100 digits | exists: `CurrencyAmountJsonSerializationTests` |
 | http4k routing (`UriTemplate`: `^(/+)?(.*?)(/+)?$`, and `([^/]+)` for each variable) | no quantified group repeats without bound | Jetty's request-header limit (8 KiB) bounds the URI | **to add:** a request with the longest path Jetty accepts is answered 404, not an overflow |
-| JWTs in pillar's gateway filters (jose4j, then `JoseJwtAdapter.claimsAsJson`) | jose4j parses with explicit stacks, not recursion. `JoseJwtAdapter` re-serialises the claims (`toJson`, recursively) before `JSONObject.parse` caps them at 512 | the 8 KiB header limit; **to confirm** in the code step whether jose4j reads the claims before verifying the signature | **to add:** a token with the deepest claims an 8 KiB header can carry is refused or read, with no overflow |
+| JWTs in pillar's gateway filters (jose4j, then `JoseJwtAdapter.claimsAsJson`) | jose4j parses with explicit stacks, not recursion. `JoseJwtAdapter` re-serialises the claims (`toJson`, recursively) before `JSONObject.parse` caps them at 512 | the 8 KiB header limit. **To confirm** in the code step whether jose4j reads the claims before verifying the signature. If it does, cap the claims' depth or size before jose4j reads them | **to add:** a token with the deepest claims an 8 KiB header can carry is refused or read, with no overflow; and, if the cap is needed, a test pinning it |
 | Request values written to logs (`DefaultFormatToString`) | doesn't recurse: a single character class | none needed | none needed |
 | Domain deserialisers (`JsonSerde`) | they follow the type's shape, so only a type that contains itself recurses with the input | none known. **To check** in the code step: list any such type and cap its depth | one for each type found |
 
@@ -167,9 +177,10 @@ Outside this list:
    not to K6.
 2. **Jetty's own parsing** of the request line and headers doesn't recurse.
 
-One more guard is worth considering: a build check that refuses org.json's string constructors (`JSONObject(String)`,
-`JSONArray(String)`) outside the JSON parsing module. Reached directly, org.json recurses until the stack overflows,
-then converts the overflow into a `JSONException`. No request path does that today.
+A build check that refuses org.json's string constructors (`JSONObject(String)`, `JSONArray(String)`) outside the JSON
+parsing module would keep the first row true: reached directly, org.json recurses until the stack overflows, then
+converts the overflow into a `JSONException`. No request path does that today. The check is in the backlog, with the
+other build checks of the failure-policy sweep (J9, J10), not in K6.
 
 ## Appendix A: how it works
 
@@ -220,8 +231,8 @@ the stream. It's its own follow-up, K7 in the backlog. K6's tests assert only th
 
 ### How it fits `catchAndLogErrors` and `catchingFailures`
 
-1. **Neither changes**, unless the open question is settled for option 2.
-   - `catchingFailures` keeps rethrowing fatal failures.
+1. **Neither changes shape.** Only what counts as fatal widens, by decision 4.
+   - `catchingFailures` keeps rethrowing fatal failures, now including one carried by a JDK transport wrapper.
    - `catchAndLogErrors` keeps answering every other failure itself.
    - So the wrapper only ever sees what the policy passes on.
 2. **The wrapper is the one place on the HTTP path that acts on a fatal failure,** as the processor's `onFatalFailure`
@@ -234,7 +245,7 @@ the stream. It's its own follow-up, K7 in the backlog. K6's tests assert only th
 
 ### Which failures count
 
-The failure policy's own list, unchanged:
+The failure policy's own list:
 
 1. `VirtualMachineError`: `OutOfMemoryError`, `StackOverflowError`, `InternalError`, `UnknownError`;
 2. `LinkageError`: `NoClassDefFoundError`, `ExceptionInInitializerError`, `UnsatisfiedLinkError`,
@@ -244,7 +255,8 @@ In our services, a JVM-raised `OutOfMemoryError` never reaches the wrapper, beca
 the process where it's thrown. The wrapper still covers one thrown by code, and any service run without that flag.
 
 Everything else (exceptions, `AssertionError`, `NotImplementedError`) stays a 500 answered by `catchAndLogErrors`, with
-no halt. A wrapped fatal failure joins the list only if the open question is settled for option 2.
+no halt. By decision 4, a `CompletionException`, `ExecutionException`, `InvocationTargetException` or
+`UndeclaredThrowableException` counts when its cause counts, following those four wrappers only.
 
 ### One halter per process
 
@@ -254,11 +266,15 @@ no halt. A wrapped fatal failure joins the list only if the open question is set
 2. **The first call acts; every later call is logged.** The first call does what `halt` does today. An atomic flag
    turns every later call into one error-level “already halting” line, with its failure and where it happened. It
    starts no second deadline and no second exit.
-3. **A shutdown the orchestrator started counts as halting too.** The halter never calls `exit` while the JVM is
+3. **That state is the process's, not the halter's.** The flag lives in one process-wide state that every standard
+   halter shares, whoever built it. So no halter, `ProcessHalter.system` included, can ever act as a second,
+   independent one. `system`'s KDoc says so. Its own tests reach a fresh state through the internal constructor, so
+   one test's halt never turns another's into “already halting”.
+4. **A shutdown the orchestrator started counts as halting too.** The halter never calls `exit` while the JVM is
    already shutting down, because in that state `exit` blocks for good. It still starts its deadline once, so a
-   shutdown stuck after a fatal failure still ends. To know about such a shutdown, the halter registers a shutdown hook
-   when it's built.
-4. **Wiring:**
+   shutdown stuck after a fatal failure still ends. To know about such a shutdown, the process-wide state registers
+   one shutdown hook, when it's first used, that marks the shutdown as under way. (Subject to the review's confirm.)
+5. **Wiring:**
    - each starter's `main` builds `ProcessHalter.fromEnvironment(environment)` once;
    - it passes the halter to `WebService.elementExample(environment, halter)` (and `modulithExample`);
    - the service passes it to each module factory that runs a processor, and to `EndpointHttpDrivingAdapter.create`
@@ -267,12 +283,11 @@ no halt. A wrapped fatal failure joins the list only if the open question is set
 
    The processors keep their `onFatalFailure: (Throwable) -> Unit`, since pillar messaging is in flight. Services pass
    them a lambda that calls the shared halter with the processor's description.
-5. **The halter becomes an interface.** I'd recommend making `ProcessHalter` an interface (`halt(reason,
-   circumstances)`), with today's class as its standard implementation, built by `fromEnvironment`. This follows the
-   codebase's `LifecycleManager.standard` idiom, and tests implement the interface with a recorder. The other option
-   is a function type `(Throwable, String) -> Unit`, which is lighter but names nothing.
-6. **`ProcessHalter.system` goes.** It's a second, unconfigured halter, and nothing uses it. It would break “one per
-   process”.
+6. **The halter becomes an interface** (decided): `ProcessHalter` is an interface, `halt(reason, circumstances)`,
+   with today's class as its standard implementation, built by `fromEnvironment`. This follows the codebase's
+   `LifecycleManager.standard` idiom, and tests implement the interface with a recorder.
+7. **`ProcessHalter.system` stays** (decided): an unused library API isn't dead code. It shares the process-wide state
+   (item 3), so it can never become a second, independent halter.
 
 ### Testing it without stopping the test JVM
 
@@ -296,6 +311,10 @@ The `ProcessHalter` unit tests cover the rest:
 8. **A halt while a shutdown is in progress doesn't call `exit` again.** This holds whether the halter's own exit
    started the shutdown or the orchestrator did. The deadline starts once.
 9. **The “already halting” line carries the later failure and where it happened.**
+10. **Halters share the process's state.** Two standard halters built separately, one of them `system`: a halt
+    through the second after a halt through the first is “already halting”, with no second exit or deadline.
+
+The failure policy's tests for decision 4 are listed with it.
 
 The in-process service tests pass a recording halter to the service factory, and the test specification fails any
 test after which something was recorded, with the recorded failure as the cause.
@@ -325,30 +344,32 @@ The precondition's pinning tests are listed in its table.
    1. failures on Jetty's own threads outside a request (the acceptor, the selector);
    2. failures in Jetty's error handler, which Jetty calls after the wrapper has rethrown. One is worth heading off: K5's
       `serverFailedBody` is built lazily on the first 500, so a linkage failure while building it would surface there,
-      unseen. Building it when the server is built moves that failure to start-up, where it fails the start (I'd
-      suggest this);
+      unseen. K6 builds it when the server is built (decided), which moves that failure to start-up, where it fails the
+      start;
    3. failures in request customizers and compliance checks, which run before `server.handle`
       (`HttpChannelState.java:770-803`). We install no customizers;
    4. coroutines a handler launches and doesn't await;
    5. failures a third-party library swallows;
-   6. a fatal failure a library wraps, unless the open question is settled for option 2.
+   6. a fatal failure inside a wrapper a library defines (decision 4 follows only the JDK's four).
 7. **Logging.** Jetty logs the failure at warning level. The halter logs it again at error level, naming the request,
    and logs any later one as “already halting”. I'd keep both: Jetty's line belongs to the request, and the halter's
    says why the process stopped.
 
 ### Rollout
 
-1. **swissknife:**
-   - the failure policy (`isFatal` public, plus option 2 if it's chosen);
-   - `ProcessHalter` (the interface, acting once, the circumstances, knowing about a shutdown in progress, `system`
-     gone);
+1. **swissknife**, its own change, which can land before the services' step:
+   - the failure policy (`isFatal` public, and the transport wrappers of decision 4);
+   - `ProcessHalter` (the interface, the process-wide state shared by `system`, acting once, the circumstances,
+     knowing about a shutdown in progress);
    - the `HttpApi` wrapper with its required input, and `HealthHttpDrivingAdapter.create`;
    - the `ReasonName` cap;
    - the precondition tests that belong to swissknife;
-   - K5's eager body, if agreed.
-2. **pillar:** `EndpointHttpDrivingAdapter.create`, and the gateway's JWT pinning test.
+   - K5's body built when the server is built.
+2. **pillar:** `EndpointHttpDrivingAdapter.create`, and the gateway's JWT reading confirmed, capped if needed, and
+   pinned.
 3. **The services:** the starters, the factories, the module factories that run processors, and the in-process tests'
-   recorder. These files are the same ones the Pulsar work's service steps touch, so this step lands after them.
+   recorder. These files are the same ones the Pulsar work's element and modulith steps touch, so this step lands after
+   them.
 
 ## Appendix B: alternatives considered
 
