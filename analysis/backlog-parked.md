@@ -121,6 +121,21 @@ Found by J5's reviewers, all already on pillar main before J5.
       `addSuppressedFailureOf`), with a test of a throwing `processingEnded()` after a fatal failure.
    3. **Why.** A fatal failure must always reach the halt as itself.
 
+## J10: `rethrowingAfter` and `addSuppressedFailureOf` can hide a fatal failure (swissknife kotlin-failure-policy)
+
+Found by the hostile reviewer of `suspendRethrowingAfter`; both functions were already on main before J10.
+
+1. **Problem.** Both suppress a cleanup's failure onto the failure in flight and rethrow that failure, even when the
+   cleanup's failure is fatal (a rollback or a close running out of memory) and the failure in flight isn't. Every
+   policy check reads only the thrown failure and its JDK transport wrappers, never the suppressed list, so the caller
+   translates or retries instead of halting. Neither unwraps a fatal failure the block threw inside a JDK transport
+   wrapper either, where the policy's other forms do.
+2. **What I'd do.** Bring both up to J10's `suspendRethrowingAfter`: a fatal cleanup failure is thrown, unwrapped, with
+   the failure in flight suppressed onto it; a fatal failure carried by a wrapper is rethrown unwrapped, with the
+   wrapper suppressed. Change `addSuppressedFailureOf`'s KDoc, which chooses today's behaviour on purpose, and
+   `RethrowingAfterTests`' “a cleanup that fails fatally”, which pins it.
+3. **Why.** A fatal failure must reach the halt as itself; rule 43 says fatal failures pass on.
+
 ## Dropped, kept for the record
 
 1. **K5, the data-class sweep.** The owner: the data-class rule belongs to another project, not these Kotlin
