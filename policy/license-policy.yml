@@ -123,6 +123,12 @@ package_overrides:
   - package_prefix: pkg:maven/org.apache.pulsar/
     license: Apache-2.0
     reason: Apache Pulsar artifacts are Apache-2.0; some child POMs do not expose license metadata through the resolver.
+  - package_prefix: pkg:maven/org.apache.datasketches/
+    license: Apache-2.0
+    reason: Apache DataSketches artifacts are Apache-2.0; datasketches-memory's published POM (4.1.0, brought by Pulsar v5's client) has no license block.
+  - package_prefix: pkg:maven/com.google.re2j/re2j@
+    license: BSD-3-Clause
+    reason: RE2/J (brought by Pulsar v5's client) is under the Go license, a BSD 3-clause license; its POM names it “Go License”, which no alias maps.
   - package_prefix: pkg:maven/org.jboss.resteasy/
     license: Apache-2.0
     reason: RESTEasy artifacts are Apache-2.0; some child POMs omit direct license blocks and rely on incomplete parent metadata.
