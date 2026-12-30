@@ -83,7 +83,7 @@ path, so a hostile request can be traced.
 **Decision:** there is one halter per process, built once in each service's starter and passed to every processor and
 to every `HttpApi`. Only the first call to `halt` starts the deadline and the orderly exit. Each later call is
 recorded as “already halting”, never dropped silently: the first later failure of each class is logged in full at
-error level, and the rest are counted in a periodic summary line.
+error level, and the rest are counted in a summary line.
 
 **Reasons:**
 
@@ -279,13 +279,18 @@ no halt. By decision 4, a `CompletionException`, `ExecutionException`, `Invocati
 1. **`halt` takes the failure and where it happened.** From `HttpApi`, that's “serving `GET /v1/things`”: the method
    and the path, never the query, which can carry secrets. The logger escapes it as it does every value, and Jetty's
    header limit bounds its length. The processors pass a description of their own.
-2. **The first call acts; every later call is logged.** The first call does what `halt` does today. An atomic flag
-   turns every later call into one error-level “already halting” line, with its failure and where it happened. It
-   starts no second deadline and no second exit.
+2. **The first call acts; every later call is recorded.** The first call does what `halt` does today. An atomic flag
+   turns every later call into an “already halting” record. It starts no second deadline and no second exit.
+   - The first later failure of each class is logged in full at error level, with where it happened.
+   - The rest are counted. The count is logged synchronously, by the call that takes it across each power of ten (10,
+     100, 1,000 and so on), and once more by the deadline thread just before the forced halt, if anything was counted
+     since. That needs no timer thread, keeps the log bounded, and still logs the last counts if the forced halt
+     comes.
 3. **That state is passed in, explicitly.** The standard implementation takes a `HaltingState`: the flag, and the
-   record of later failures. There's one process instance, built once per process. `fromEnvironment` and the `system`
-   factory both use it, so no halter, `system` included, can act as a second, independent one, and `system`'s KDoc
-   says so. Tests pass a fresh `HaltingState`, or use plain recorders, and nothing in a test JVM halts through the
+   record of later failures. The parameter is required, with no default, so a test can't fall back to the process
+   instance without saying so. There's one process instance, built once per process. `fromEnvironment` and the
+   `system` factory both use it, so neither can act as a second, independent halter, and `system`'s KDoc says so.
+   Anyone can still build a halter on a fresh state, which is what tests do. Tests pass a fresh `HaltingState`, or use plain recorders, and nothing in a test JVM halts through the
    process instance. So one test's halt can never turn another's into “already halting”, whatever the order or
    parallelism.
 4. **A shutdown already under way needs nothing special.** If the orchestrator has started a shutdown, the halter's
@@ -332,7 +337,8 @@ The `ProcessHalter` unit tests cover the rest:
 8. **A halt during a shutdown starts the deadline and returns.** With an `exit` that parks, as the JDK's does during
    a shutdown, `halt` still returns at once, and the deadline starts once.
 9. **The first later failure of each class is logged in full; the rest are counted.** Several later failures of two
-   classes give two full lines, with their failures and where they happened, and a summary line counting the rest.
+   classes give two full lines, with their failures and where they happened. The count is logged as it crosses 10, and
+   once more just before the forced halt.
 10. **Halters built on one state act once between them.** Two standard halters sharing one fresh `HaltingState`: a
     halt through the second after a halt through the first is “already halting”, with no second exit or deadline.
 11. **`system` and `fromEnvironment` use the process instance.** Checked by identity, without halting. The test's doc
