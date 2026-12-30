@@ -82,7 +82,7 @@ The port of one repository found two places where pgjdbc is stricter than R2DBC.
 
 ## 4. Measurements
 
-> Method: one harness, both stacks interleaved on one machine against one container, reported as ratios, as /Users/msollecito/coding/workspace/programming-principles/performance.md asks. The source is /Users/msollecito/coding/workspace-worktrees/swissknife-jdbc-spike/modules/sql/jdbc/utils/src/test/kotlin/sollecitom/libs/swissknife/sql/jdbc/utils/comparison, and it runs with `./gradlew --no-daemon :sql-jdbc-utils:compareSqlStacks -Pcomparison.args="compare 5 10"`.
+> Method: one harness, both stacks interleaved on one machine against one container, reported as ratios, as /Users/msollecito/coding/workspace/programming-principles/code/performance.md asks. The source is /Users/msollecito/coding/workspace-worktrees/swissknife-jdbc-spike/modules/sql/jdbc/utils/src/test/kotlin/sollecitom/libs/swissknife/sql/jdbc/utils/comparison, and it runs with `./gradlew --no-daemon :sql-jdbc-utils:compareSqlStacks -Pcomparison.args="compare 5 10"`.
 
 1. **Set-up.** Postgres 19 in Docker on an 11-core Apple Silicon Mac with 36 GiB of memory, JDK 25.0.2, a 1 GiB heap. A 100,000-row table. Pool maximum of 16 for every stack, an equal and sensible size for 11 cores, so both queue the same 64 callers on the same number of connections. Callers are coroutines on `Dispatchers.Default`.
 2. **Rounds.** One 10 s warm-up round per stack and workload, then 5 rounds of 10 s, with the stack order rotated each round. Throughput is the median of the rounds; latency percentiles pool every operation of every round. A watchdog abandons a round whose operations are still running 30 s after it ends, and recreates that stack.

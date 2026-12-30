@@ -150,7 +150,7 @@ Round 5:
 **Decisions this design takes:**
 
 1. **Module names:** `sql-postgres-access` (package `sollecitom.libs.swissknife.sql.postgres.access`) and `sql-postgres-connection`. `client` is already a folder in `modules/nats`, and code-style rule 19 wants one folder name per thing.
-2. **The principle behind the slot, proposed for /Users/msollecito/coding/workspace/programming-principles/code-style.md:** a blocking call never returns a resource across a cancellable resume.
+2. **The principle behind the slot, proposed for /Users/msollecito/coding/workspace/programming-principles/code/code-style.md:** a blocking call never returns a resource across a cancellable resume.
 3. **Check 1 of the timeout model,** connect timeout above (n − 1) × k response timeouts. Without it, failover past a silent host passes on a laptop, where a loopback connect fits in 1 ms, and fails across a network.
 4. **The response timeout’s default is 2 s, not round 4’s 5 s,** so that failover past a silent host works at the defaults with today’s 5 s connect timeout.
 5. **pgjdbc’s connect threads run on virtual threads.** pgjdbc opens each physical connection on a new platform thread whenever a login timeout is set (Driver.java:710-714, `DEFAULT_EXECUTOR`). Probed: three attempts against a silent host with the default executor left three platform threads blocked for good, and none with a virtual-thread executor. `sql-postgres-connection` ships a public `VirtualThreadConnectExecutor`, set as `connectExecutor`.

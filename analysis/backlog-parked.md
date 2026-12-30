@@ -1,6 +1,6 @@
 # Parked backlog: what I'd do, and why
 
-> Parked by the owner on 30 December 2026 under working-together rule 29 (every change serves the goal). The goal is
+> Parked by the owner on 30 December 2026: every change serves the goal. The goal is
 > the library work: switch the libraries in groups 1 and 2 and use the up-to-date versions' patterns, keeping every
 > behaviour unless the change is strictly better. Each item below was already there before that work, or adds a rule of
 > our own, so none is needed to reach the goal. Each says what the problem is, what I'd do, and why, so it can be
