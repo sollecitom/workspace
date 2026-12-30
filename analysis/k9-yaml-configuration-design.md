@@ -32,8 +32,9 @@ The review left two choices to the owner, and both are taken.
    YAML treats an empty stream as a valid document, and a file with every line commented out is a normal state. A
    required setting still fails, as a `MissingValue`, so nothing that matters is silently accepted.
 2. **Two keys in one file that name the same setting are refused,** such as `server_port: 1` beside
-   `server: {port: 2}`. The refusal is a `ConfigurationRefused` with the existing `ConfigurationProblem.SetTwice`,
-   naming both keys as the file spells them. Today the flattened pairs go through `java.util.Properties`, and http4k
+   `server: {port: 2}`. The refusal is a `ConfigurationRefused` with a new `ConfigurationProblem.SetTwiceInSource`,
+   naming the source and both keys as the file spells them (the code's review round: `SetTwice` names no source, and
+   adding one would change a published type's constructor). Today the flattened pairs go through `java.util.Properties`, and http4k
    folds them in `Hashtable` order, so the hash decides which one wins, not the file. Refusing an arbitrary result
    costs nobody a working configuration.
 
@@ -126,8 +127,9 @@ operator fun StandardEnvironment.invoke(additionalExternalConfigFiles: List<File
 
    It isn't read as a tree (`readTree`), since Jackson 2's node factory can strip trailing zeros from a decimal, which
    would change values.
-3. **Two keys that name the same setting are refused,** as `SetTwice`, once the document is flattened and before
-   anything is returned. Keys are compared by swissknife's normalised name, the same one every lookup uses.
+3. **Two keys that name the same setting are refused,** as `SetTwiceInSource`, once the document is flattened and
+   before anything is returned. When the two spellings are equal (`a.b: 1` beside `a: {b: 2}`), it says “'a.b' is set
+   twice in 'the source': set it once”. Keys are compared by swissknife's normalised name, the same one every lookup uses.
 4. **It returns a swissknife `Environment`,** so the module needs nothing of http4k's `Environment`.
 5. **The calls keep their shape:** `StandardEnvironment.fromYaml…` become extensions of the same object, so a caller
    adds the dependency and an import.
@@ -160,8 +162,10 @@ configuration failure looks unlike every other one.
    refusal never carries the parser's text:
    1. `NOT_YAML`: it isn't valid YAML;
    2. `NOT_A_MAP`: its top level isn't a map of settings;
-   3. `TOO_LARGE`: it's over Jackson's size or nesting limits (`StreamConstraintsException`);
-   4. `CANNOT_OPEN`: the file or resource can't be opened.
+   3. `TOO_LARGE`: it's over the parser's limits: Jackson's on size or nesting (`StreamConstraintsException`), or
+      SnakeYAML's 3,145,728 code points, counted before parsing, since SnakeYAML refuses that as if it weren't YAML;
+   4. `NOT_FOUND`: there's no file or resource there;
+   5. `CANNOT_OPEN`: the file or resource is there but can't be opened or read.
 3. **It prints as** `'config/service.yml' can't be read as configuration at line 3, column 1: it isn't valid YAML`.
    Line and column are absent when no one locates the problem.
 4. **Line and column come from SnakeYAML's problem mark** when the failure is caused by a `MarkedYAMLException`,
@@ -192,10 +196,12 @@ configuration failure looks unlike every other one.
       message;
    3. an empty file, a comment-only file, a `~` document and a `null` document each read as no settings, and a
       required setting then fails as `MissingValue`;
-   4. two keys naming the same setting (`server_port` and `server.port`) are refused as `SetTwice`, naming both;
-   5. a missing file, a missing resource and a resource named as a URL that can't be opened are each refused as
-      `CANNOT_OPEN`;
-   6. a document over Jackson's nesting limit is refused as `TOO_LARGE`;
+   4. two keys naming the same setting (`server_port` and `server.port`) are refused as `SetTwiceInSource`, naming the
+      source and both keys, and one key written twice says to set it once;
+   5. a missing file, a missing resource and a resource named as a URL with nothing there are each refused as
+      `NOT_FOUND`, and a directory read as a file as `CANNOT_OPEN`;
+   6. a document over Jackson's nesting limit, and one over SnakeYAML's code-point limit, are each refused as
+      `TOO_LARGE`;
    7. through the file-taking entry point, a malformed second file is refused naming that file.
 
 ### 4. The build check
