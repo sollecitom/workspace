@@ -136,6 +136,18 @@ Found by the hostile reviewer of `suspendRethrowingAfter`; both functions were a
    `RethrowingAfterTests`' “a cleanup that fails fatally”, which pins it.
 3. **Why.** A fatal failure must reach the halt as itself; rule 43 says fatal failures pass on.
 
+## J10: `isFatal` reads a wrapper's cause each time it's asked (swissknife kotlin-failure-policy, low)
+
+Found by the hostile reviewer of `suspendRethrowingAfter`; module-wide and already on main before J10.
+
+1. **Problem.** `isFatal` and `fatalFailure` walk the JDK transport wrappers' `getCause()` on every read, and code
+   that asks twice (once to decide, once to act) runs the thrower's code twice. A wrapper subclass whose `getCause()`
+   answers differently between reads could steer a decision. Nothing is hidden by it today: what's thrown still counts
+   as fatal under the read that chose it.
+2. **What I'd do.** Read `fatalFailure` once per decision across the module and branch on the value, as J10's
+   `failureAfterCleanUp` does.
+3. **Why.** The policy's answer about a failure shouldn't depend on how often the failure is asked.
+
 ## Dropped, kept for the record
 
 1. **K5, the data-class sweep.** The owner: the data-class rule belongs to another project, not these Kotlin
