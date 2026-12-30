@@ -90,9 +90,11 @@ and old callers that omitted such an argument link to the compiler's synthetic c
 
 1. **When a property is added, the old constructor stays with its defaults,** marked
    `@Deprecated(level = DeprecationLevel.HIDDEN)`, and delegates to the new primary constructor, passing the new
-   property's default. The default is named once, as a private constant in the companion, and both constructors use
-   it, so old compiled callers and new source callers can't get different values. Overload resolution doesn't see hidden declarations, so Kotlin calls resolve to the new primary
-   constructor with no ambiguity. The old JVM signatures stay for compiled callers, including its synthetic defaults
+   property's default. The default is named once, as a private `val` in the companion (`const` where the type
+   allows), and both constructors use it; a class without a companion gets a `private companion object`, so the
+   record gains no public `Companion`. So old compiled callers and new source callers can't get different values.
+   Overload resolution doesn't see hidden declarations, so Kotlin calls resolve to the new primary constructor with
+   no ambiguity. The old JVM signatures stay for compiled callers, including its synthetic defaults
    constructor, `<init>(…, int, DefaultConstructorMarker)`. Dropping the defaults instead would remove that synthetic
    constructor (a binary break), and keeping a visible one would make calls that omit arguments ambiguous (a compile
    error).
