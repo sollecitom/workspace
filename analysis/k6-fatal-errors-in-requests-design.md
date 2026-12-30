@@ -392,22 +392,30 @@ The precondition's pinning tests are listed in its table.
 
 ### Rollout
 
-1. **swissknife**, its own change, which can land before the services' step:
-   - the failure policy (`isFatal` public, and the transport wrappers of decision 4);
-   - `ProcessHalter` (the interface, the `HaltingState` passed in, with one process instance shared by `system` and
-     `fromEnvironment`, acting once, the circumstances, the bounded “already halting” record);
+K6 lands as one batch, swissknife, pillar and both services together, before the Pulsar work, so publishing swissknife
+never breaks pillar or the services at their next update: `mainHttpApi`, `HealthHttpDrivingAdapter.create` and
+`ProcessHalter.halt` change their signatures. That puts the services' step ahead of the Pulsar work's service steps,
+which rebase onto it.
+
+1. **swissknife:**
+   - the failure policy: `isFatal` public, the transport wrappers of decision 4, and a wrapped fatal failure passed on
+     as the failure it carries, with the wrapper suppressed onto it, so a catch of `Exception` further on (http4k's
+     health endpoint has one) can't swallow it;
+   - `ProcessHalter`: the interface, the `HaltingState` passed in, with one process instance shared by `system` and
+     `fromEnvironment`, acting once, the circumstances, the bounded “already halting” record, and a deadline that
+     nothing can block before the forced halt;
    - the failure policy's README, for the messaging path's change;
    - the `HttpApi` wrapper with its required input, and `HealthHttpDrivingAdapter.create`;
-   - the `ReasonName` cap, and Yauaa's maximum User-Agent length set explicitly;
-   - the precondition tests that belong to swissknife;
+   - the `ReasonName` cap, Yauaa's maximum User-Agent length set explicitly, schema validation's depth cap, the JWT
+     claims' depth cap, and `BoundedRecursivePatternRule`;
+   - the precondition tests, on a 512 KiB stack, the minimum `-Xss` the README states;
    - K5's body built when the server is built.
-   The F1 line and its test belong to the Pulsar internals module, which is in flight. Whichever of the two lands
-   second adds them.
-2. **pillar:** `EndpointHttpDrivingAdapter.create`, and the gateway's JWT reading confirmed, capped if needed, and
-   pinned.
-3. **The services:** the starters, the factories, the module factories that run processors, and the in-process tests'
-   recorder. These files are the same ones the Pulsar work's element and modulith steps touch, so this step lands after
-   them.
+   The F1 line and its test belong to the Pulsar internals module, which is in flight, and go with it.
+2. **pillar:** `EndpointHttpDrivingAdapter.create` takes the halter; `BoundedRecursivePatternRule` joins
+   `AcmeJsonSchemaRules`, which then runs over the catalogue's schemas and the invocation-context schema.
+3. **The services:** each starter builds the process's one halter and passes it to the service factory, which passes
+   it to `EndpointHttpDrivingAdapter.create`, `HealthHttpDrivingAdapter.create` and every module that runs a processor;
+   the in-process tests pass a recorder.
 
 ## Appendix B: alternatives considered
 
