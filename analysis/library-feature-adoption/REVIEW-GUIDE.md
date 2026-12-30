@@ -190,379 +190,249 @@ build logic that changes what the images hold, and licence policy.
 ## Tests to review
 
 These are the tests that pin what a caller, client, operator or consumer now sees differently from before this work,
-grouped by change. Each entry gives the file and test names, the contract (“before: …; now: …”), and whether the tests
-are new or changed. For a changed test, it gives what the old assertion said, from git history. The before-states come
-from the old tests, the commit messages or the designs, as noted. “Weak” means the test checks that something
-happened, not what came of it. Tests that pin only internal mechanics are in the short list at the end.
+grouped by change. Each entry gives the files and test names, the contract (before and now), and whether the tests
+are new or changed. Each links to its diffs in
+/Users/msollecito/coding/workspace/analysis/library-feature-adoption/REVIEW-GUIDE-TEST-DIFFS.md: the old and new test
+lines from git history, the main-code lines they pin, and what changed and why. Weak tests and the contract changes no
+test pins point to their entries in /Users/msollecito/coding/workspace/analysis/backlog-weak-tests.md, which explains
+each and its cost.
+
+### Contract changes no test pins
+
+1. A failed start halts the process (each starter’s `main`): backlog-weak-tests.md, entry 2.
+2. A second row fails element’s single-row reads (element’s repositories): backlog-weak-tests.md, entry 7.
 
 ### HTTP: what clients see
 
-1. **Request bodies over the limit get 413, and a stalled body gets 408**
+1. **Request bodies over the limit get 413, and a stalled body gets 408.** New, then changed by K-b.
+   [Diffs](REVIEW-GUIDE-TEST-DIFFS.md#t1).
    1. /Users/msollecito/coding/workspace/swissknife/modules/web/api/utils/src/test/kotlin/sollecitom/libs/swissknife/web/api/utils/api/HttpApiTests.kt:
-      `declaring a body over the maximum size`, `sending a chunked body over the maximum size`,
-      `sending a body that stops arriving`.
+      `declaring a body over the maximum size`, `sending a chunked body over the maximum size`, `sending a body that stops arriving`.
    2. /Users/msollecito/coding/workspace/pillar/modules/web/api/test/utils/src/main/kotlin/sollecitom/libs/pillar/web/api/test/utils/ErrorsEndpointHttpTestSpecification.kt
-      (runs in every service endpoint’s contract tests): `attempting to send a request body over the size limit`,
-      `… without declaring its length`, `attempting to send a gzipped request body that decompresses to more than the size limit`.
-   3. Before: http4k capped only gzipped bodies (at 10 MB); a plain body of any size reached the handler. Now: 413
-      over `request.body.max.size` (`1MiB` by default) before any filter reads the body, also for chunked and
-      decompressed bodies; 408 when a body stops arriving.
-   4. New: swissknife `390269fc` and `ab4703e3`. The pillar three are new in `a416a5c`, where they asserted status 413
-      only; `189df93` (K-b) changed them to assert the problem body
-      `HttpFailure.Refused.requestBodyTooLarge(maximumSizeInBytes = …)`.
-2. **A gzipped body must be one well-formed gzip member**
+      (in every service’s contract tests): `attempting to send a request body over the size limit`, `… without declaring its length`,
+      `attempting to send a gzipped request body that decompresses to more than the size limit`.
+   3. Before: only gzipped bodies were capped. Now: 413 over `request.body.max.size` (`1MiB`) before any filter, and
+      408 when a body stops arriving.
+2. **A gzipped body must be one well-formed member.** New. [Diffs](REVIEW-GUIDE-TEST-DIFFS.md#t2).
    1. /Users/msollecito/coding/workspace/pillar/modules/web/api/utils/src/test/kotlin/sollecitom/libs/pillar/web/api/utils/filters/StandardHttpFilterTests.kt:
-      `a gzipped body of many empty members is refused with 400 before the handler reads it`,
-      `a gzipped body with content after its member is refused with 400`,
-      `a gzipped body whose checksum doesn't match its content is refused with 400`,
-      `a gzipped body that decompresses to more than the maximum request body size is refused with 413 …`.
-   2. Before: decompressed with `GZIPInputStream`, which reads concatenated members. Now: exactly one member,
-      checked whole, within the body limit.
-   3. New (file created in `ebf39e1`; one-member cases `edca4c3`).
-3. **Malformed JSON is refused, and refusals never quote the text**
+      `a gzipped body of many empty members is refused with 400 before the handler reads it`, `a gzipped body with content after its member is refused with 400`,
+      `a gzipped body whose checksum doesn't match its content is refused with 400`.
+   2. Before: `GZIPInputStream` read concatenated members. Now: exactly one member, checked whole.
+3. **Malformed JSON is refused, and refusals never quote the text.** New. [Diffs](REVIEW-GUIDE-TEST-DIFFS.md#t3).
    1. /Users/msollecito/coding/workspace/swissknife/modules/json/parsing/src/test/kotlin/sollecitom/libs/swissknife/json/parsing/JsonParsingTests.kt:
       `attempting to parse text that isn't standard JSON`, `attempting to parse an object that repeats a name`,
-      `attempting to parse a malformed text whose refusal could repeat part of it`, `attempting to parse bytes that aren't UTF-8`.
+      `attempting to parse a malformed text whose refusal could repeat part of it`.
    2. /Users/msollecito/coding/workspace/pillar/modules/web/api/utils/src/test/kotlin/sollecitom/libs/pillar/web/api/utils/filters/correlation/GatewayInfoContextParsingFilterTests.kt:
-      `an invocation context header whose JSON has content after it is rejected`,
-      `an invocation context header whose bytes aren't UTF-8 is rejected`.
-   3. Before: org.json, even in strict mode, accepted trailing garbage, unquoted keys and trailing commas, and its
-      messages quoted the text. Now: anything RFC 8259 doesn’t allow, plus lone surrogates, is refused before parsing.
-      The refusal names the kind and position, never the text. The header gets 400 with a typed refusal.
-   4. New: swissknife `5df31855` (moved to `json-parsing` in `6f3516d9`; repeated names in `d539f005`); pillar
-      `0ad648e`.
-4. **Numbers written as text, and numbers that would narrow, are refused**
+      `an invocation context header whose JSON has content after it is rejected`, `an invocation context header whose bytes aren't UTF-8 is rejected`.
+   3. Before: org.json accepted trailing garbage, unquoted keys and trailing commas, and quoted the text in its errors.
+      Now: refused before parsing, naming only the kind and position.
+4. **Numbers written as text, and numbers that would narrow, are refused.** New. [Diffs](REVIEW-GUIDE-TEST-DIFFS.md#t4).
    1. /Users/msollecito/coding/workspace/swissknife/modules/json/utils/src/test/kotlin/sollecitom/libs/swissknife/json/utils/JsonExtensionsTests.kt:
-      `an int written as text is refused, since only a JSON number is a number`, `a long written as text is refused, …`,
-      `an int array item written as text is refused, naming the item and the field`.
+      `an int written as text is refused, since only a JSON number is a number` and the long and int-array cases.
    2. /Users/msollecito/coding/workspace/pillar/modules/json/serialization/core/src/test/kotlin/sollecitom/libs/pillar/json/serialization/core/time/MonthAndYearJsonSerializationTests.kt:
-      `a year beyond the range of an Int is refused, not wrapped into range`; and
-      /Users/msollecito/coding/workspace/pillar/modules/json/serialization/correlation/core/src/test/kotlin/sollecitom/libs/pillar/json/serialization/correlation/core/toggles/ToggleValueNumberJsonSerializationTests.kt
-      (an integer toggle value beyond range or with a fraction).
+      `a year beyond the range of an Int is refused, not wrapped into range`; and the toggle cases in
+      /Users/msollecito/coding/workspace/pillar/modules/json/serialization/correlation/core/src/test/kotlin/sollecitom/libs/pillar/json/serialization/correlation/core/toggles/ToggleValueNumberJsonSerializationTests.kt.
    3. /Users/msollecito/coding/workspace/element-service-example/content/modules/http-event-bridge/adapters/driving/http/serialization/json/src/test/kotlin/sollecitom/services/example/modules/http_event_bridge/adapters/driving/http/serialization/json/requirement/IndexJsonSerdeTests.kt:
-      `an index beyond the range of an Int is refused, not wrapped into range`,
-      `an index with a fraction is refused, not truncated` (the same pair sits in each of element’s three
-      `IndexJsonSerdeTests.kt`).
-   4. Before: `getIntOrNull`, `getLongOrNull` and `getIntArrayOrNull` parsed a number written as text, and the serdes
-      wrapped or truncated silently (commit messages). Now: refused by name.
-   5. New: swissknife `05681c95` (K5); pillar `f4e6ba4`; element `72a4cf6`, `df91540`.
-5. **Every refusal is an `application/problem+json` body**
+      `an index beyond the range of an Int is refused, not wrapped into range`, `an index with a fraction is refused, not truncated`.
+   4. Before: `"42"` read as 42, and values wrapped or truncated silently. Now: refused by name.
+5. **Every refusal is an `application/problem+json` body.** New and changed. [Diffs](REVIEW-GUIDE-TEST-DIFFS.md#t5).
    1. /Users/msollecito/coding/workspace/swissknife/modules/web/api/utils/src/test/kotlin/sollecitom/libs/swissknife/web/api/utils/HttpFailureResponsesTests.kt:
-      `a failure is answered with its status, as problem JSON, with the body the serializer writes`,
-      `a failure body that isn't problem JSON is read for no code or effect`.
+      `a failure is answered with its status, as problem JSON, with the body the serializer writes`.
    2. ErrorsEndpointHttpTestSpecification.kt (path in item 1): `attempting to perform the invocation with invalid access`,
       `attempting to use an invalid content type`, `attempting to send malformed JSON in the request body`.
-   3. Before: refusals were `ApiError` JSON, plain text or empty bodies (http4k’s 415 had none). Now: an RFC 9457 problem
-      with a stable reason name.
-   4. Changed in `189df93`. Old assertions: `isApiErrorWithCode(code = ErrorCode.AuthenticatedAccessRequired)`;
-      `response.status == UNSUPPORTED_MEDIA_TYPE`; `response.status == BAD_REQUEST`. New assertions:
-      `isFailure(HttpFailure.Refused.authenticatedAccessRequired)`, `isFailure(HttpFailure.Refused.unsupportedMediaType)`,
-      and an `InvalidRequest` whose failures are all located in the body. `HttpFailureResponsesTests` is new
-      (`14a5980a`).
-6. **Jetty’s own error page is gone**
-   1. HttpApiTests.kt (path in item 1): `a fatal failure that gets past the filters is answered with the fixed server failure, …`,
-      `a request Jetty refuses itself is answered with its status alone, echoing nothing and naming no server`.
-   2. Before: Jetty’s page showed the failure’s class and message and Jetty’s version. Now: the fixed
-      `http.server-failed` body, or the status alone, with no `Server` header.
-   3. New (`6f58ed0c`, K5).
-7. **A fatal failure while serving halts the process**
+   3. Before: `ApiError` JSON, plain text or empty bodies, with tests checking status only. Now: a typed RFC 9457 problem.
+6. **Jetty’s own error page is gone.** New. [Diffs](REVIEW-GUIDE-TEST-DIFFS.md#t6).
+   1. HttpApiTests.kt (path in item 1): `a request Jetty refuses itself is answered with its status alone, echoing nothing and naming no server`,
+      `a fatal failure that gets past the filters is answered with the fixed server failure, …`.
+   2. Before: Jetty’s page showed the failure’s class, message and Jetty’s version. Now: the fixed body or the status
+      alone, with no `Server` header.
+7. **A fatal failure while serving halts the process.** New. [Diffs](REVIEW-GUIDE-TEST-DIFFS.md#t7).
    1. /Users/msollecito/coding/workspace/swissknife/modules/web/api/utils/src/test/kotlin/sollecitom/libs/swissknife/web/api/utils/api/HttpApiFatalFailureTests.kt:
-      `a fatal failure in an endpoint halts, naming the request's method and path but not its query`,
-      `an exception in an endpoint doesn't halt`, `a fatal failure in a filter before routing halts`,
-      `a fatal failure while a response's body is copied halts`, `two fatal failures at once give one halt`.
+      `a fatal failure in an endpoint halts, naming the request's method and path but not its query`, `an exception in an endpoint doesn't halt`,
+      `a fatal failure in a filter before routing halts`, `two fatal failures at once give one halt`.
    2. /Users/msollecito/coding/workspace/swissknife/modules/web/api/utils/src/test/kotlin/sollecitom/libs/swissknife/web/api/utils/api/HealthHttpDrivingAdapterTests.kt:
       `a fatal failure a readiness check's future carries halts, …`.
-   3. Before: Jetty caught every `Throwable` and kept serving while reporting ready. Now: the process’s halter halts
-      it, naming the method and path.
-   4. New (`6cd331e8`, K6; the health case in `b153c45f`).
-   5. Weak: the endpoint case asserts status 500 and the halt, not the body.
-8. **OpenAPI: Swagger 2 refused, and a response without `Content-Type` is a contract failure**
+   3. Before: Jetty caught it and kept serving while ready. Now: the process’s halter halts it.
+   4. Weak: backlog-weak-tests.md, entry 19.
+8. **OpenAPI: Swagger 2 refused, and a response without `Content-Type` is a contract failure.** New and changed.
+   [Diffs](REVIEW-GUIDE-TEST-DIFFS.md#t8).
    1. /Users/msollecito/coding/workspace/swissknife/modules/openapi/parser/src/test/kotlin/sollecitom/libs/swissknife/openapi/parser/OpenApiParserTest.kt:
-      `a Swagger 2 specification is refused, since only OpenAPI 3 is supported`. Before: converted and accepted (no test
-      either way). Now: `ParseException`. New (`1126be67`).
+      `a Swagger 2 specification is refused, since only OpenAPI 3 is supported`.
    2. /Users/msollecito/coding/workspace/swissknife/modules/openapi/validation/http4k/validator/src/test/kotlin/sollecitom/libs/swissknife/openapi/validation/http4k/validator/Http4kResponseBodyOpenApiValidationTests.kt:
-      1. `are rejected as invalid when a body matching the schema of the accepted type is sent without a content type`:
-         changed in `78cf20cc`, which renamed it from `are confirmed valid when a body sent without a content type matches the schema of the accepted type`.
-         The old assertion was `hasNoErrors()`; it now asserts `containsOnly(MissingContentType)`.
-      2. `are rejected as invalid when a body sent without a content type does not match the schema of the accepted type`:
-         the old assertion was `containsOnly(Body.MissingRequiredField)`; it now adds `MissingContentType`.
-      3. `are rejected as invalid when a body sent without a content type is not valid JSON of the accepted type`: the old
-         assertion was `hasExactlyOneErrorWithKey(InvalidJson)`; it now adds `MissingContentType`.
-      4. Before: a body without `Content-Type` was checked against the accepted type and passed. Now: it’s reported as
-         `validation.response.contentType.missing` (K2).
-9. **IPv6 clients are accepted; ambiguous IPv4 forms stay refused**
+      `are rejected as invalid when a body matching the schema of the accepted type is sent without a content type`
+      (was `are confirmed valid when …`) and two more.
+   3. Before: Swagger 2 was converted and accepted, and a body without `Content-Type` passed. Now: both are refused.
+9. **IPv6 clients are accepted; ambiguous IPv4 forms stay refused.** New. [Diffs](REVIEW-GUIDE-TEST-DIFFS.md#t9).
    1. /Users/msollecito/coding/workspace/swissknife/modules/core/domain/src/test/kotlin/sollecitom/libs/swissknife/core/domain/networking/IpAddressTests.kt:
-      `attempting to create an IP address from an IPv6 literal` (bracketed ones included),
-      `attempting to create an IP address from an IPv4 literal in an ambiguous form`.
+      `attempting to create an IP address from an IPv6 literal`, `attempting to create an IP address from an IPv4 literal in an ambiguous form`.
    2. /Users/msollecito/coding/workspace/pillar/modules/web/api/gateway/src/test/kotlin/GatewayInvocationContextFilterTests.kt:
       `receiving a request from an IPv6 client, whose address Jetty writes in brackets`.
-   3. Before: a bracketed IPv6 literal made `Request.ipAddress` throw, so the gateway answered 400. Now: accepted.
-   4. New: swissknife `bde2150f`; pillar `0f99e7f`.
-10. **JWTs are judged on the caller’s clock**
+   3. Before: the gateway answered 400 to an IPv6 client. Now: accepted.
+10. **JWTs are judged on the caller’s clock.** New and changed. [Diffs](REVIEW-GUIDE-TEST-DIFFS.md#t10).
     1. /Users/msollecito/coding/workspace/swissknife/modules/jwt/jose4j/examples/src/test/kotlin/sollecitom/libs/swissknife/jwt/jose4j/examples/JwtExampleTests.kt:
-       `verifying a token at a time before it expires, though the system clock has passed its expiry`,
-       `verifying a token at a time after it expires, though the system clock has not reached its expiry`, and the
-       audience-specific variant.
+       `verifying a token at a time before it expires, though the system clock has passed its expiry` and its two siblings.
     2. /Users/msollecito/coding/workspace/pillar/modules/web/api/gateway/src/test/kotlin/GatewayTokenVerifierTests.kt:
        `a cached signature does not authorise another domain audience or signing key`.
-    3. Before: jose4j judged expiry on the system clock, and the gateway’s own check refused a token expired at its
-       time. Now: jose4j judges on the time the caller passes (K3).
-    4. The three swissknife cases are new (`8c2f4997`); the file’s other refusal cases changed from
-       `readAndVerify(issuedJwt)` to `readAndVerify(issuedJwt, time = now())`. The pillar case changed in `9478dd0`: the
-       expired-at-caller’s-time assertion went from `assertThrows<IllegalArgumentException>` to
-       `assertThrows<InvalidJwtException>`.
-11. **User-Agent and request-nesting caps (K6, K11)**
+    3. Before: jose4j read the system clock. Now: the time the caller passes.
+11. **User-Agent and request-nesting caps.** New. [Diffs](REVIEW-GUIDE-TEST-DIFFS.md#t11).
     1. /Users/msollecito/coding/workspace/swissknife/modules/web/client-info/analyzer/src/test/kotlin/sollecitom/libs/swissknife/web/client/info/analyzer/NestedUserAgentTests.kt:
-       `a user agent longer than the cap isn't analysed, so its client is unknown`,
-       `a user agent with more punctuation than the cap isn't analysed, …`.
-    2. /Users/msollecito/coding/workspace/swissknife/modules/web/client-info/analyzer/src/test/kotlin/sollecitom/libs/swissknife/web/client/info/analyzer/ConcurrentAnalysesTests.kt:
-       `an analysis finding no permit free within its wait returns an unknown client, and is counted`.
-    3. /Users/msollecito/coding/workspace/swissknife/modules/json/utils/src/test/kotlin/sollecitom/libs/swissknife/json/utils/JsonSchemaNestingTests.kt:
-       `attempting to validate an object nested deeper than validation allows` (and the array case).
-    4. /Users/msollecito/coding/workspace/swissknife/modules/json/utils/src/test/kotlin/sollecitom/libs/swissknife/json/utils/checker/BoundedSchemaNestingRuleTests.kt:
-       `a schema referring to itself is refused`, `a schema nesting values one level deeper than the maximum is refused`.
-       This one is a contract for whoever writes an API schema.
-    5. Before: every User-Agent was analysed, JSON of any depth was validated, and any schema was accepted. Now:
-       User-Agents over 256 characters or 48 punctuation characters, or arriving while every analysis permit is taken,
-       get an unknown client. JSON deeper than 32 is refused before validation, and schemas with `$ref` cycles or
-       nesting beyond the cap are refused.
-    6. New (files created in `6cd331e8`, `21f628c4`, `9032c427`).
-    7. Weak: `ConcurrentAnalysesTests`’ “ordinary traffic … gets its clients analysed” runs on this machine’s processor
-       count, and nothing tests a process’s first seconds, where K13 measured the client-info losses this gate causes.
+       `a user agent longer than the cap isn't analysed, so its client is unknown`.
+    2. /Users/msollecito/coding/workspace/swissknife/modules/json/utils/src/test/kotlin/sollecitom/libs/swissknife/json/utils/JsonSchemaNestingTests.kt:
+       `attempting to validate an object nested deeper than validation allows`; and
+       /Users/msollecito/coding/workspace/swissknife/modules/json/utils/src/test/kotlin/sollecitom/libs/swissknife/json/utils/checker/BoundedSchemaNestingRuleTests.kt:
+       `a schema referring to itself is refused`.
+    3. Before: every User-Agent was analysed and JSON of any depth validated. Now: over-long or deeply nested
+       User-Agents get an unknown client, and JSON deeper than 32 is refused before validation.
+    4. The concurrency gate’s tests
+       (/Users/msollecito/coding/workspace/swissknife/modules/web/client-info/analyzer/src/test/kotlin/sollecitom/libs/swissknife/web/client/info/analyzer/ConcurrentAnalysesTests.kt):
+       moot, since the gate is being removed (backlog-weak-tests.md, entry 20).
 
 ### Messaging: what producers, consumers and operators see
 
-12. **A value over the size limit is refused instead of chunked**
+12. **A value over the size limit is refused instead of chunked.** New. [Diffs](REVIEW-GUIDE-TEST-DIFFS.md#t12).
     1. /Users/msollecito/coding/workspace/swissknife/modules/pulsar/messaging/adapter/src/test/kotlin/sollecitom/libs/swissknife/pulsar/messaging/adapter/PulsarProducerTests.kt:
-       `a value of exactly the message size limit is published`,
-       `a value one byte over the message size limit is refused as too large, not published`,
-       `a value under the client's limit but over the broker's is refused as too large, not published`,
-       `the limit applies before compression`, `a full memory limit fails the send at once rather than blocking it`,
+       `a value one byte over the message size limit is refused as too large, not published`, `the limit applies before compression`,
        `producing to a topic that doesn't exist is refused as a missing topic, not published`.
     2. /Users/msollecito/coding/workspace/pillar/modules/messaging/pulsar/avro/src/test/kotlin/sollecitom/libs/pillar/messaging/pulsar/avro/PulsarFactoryDefaultsTests.kt:
        `a producer made without a customizer doesn't chunk, so a value the broker can't take as one entry is refused`.
-    3. Before: the v4 producer chunked large values (`enableChunking(true)`), and failures were Pulsar’s own untyped
-       exceptions. Now: a value over the limit is refused before sending, as `Refused.TooLarge`; failures are typed,
-       with whether they may have been published.
-    4. New (the v4 adapter’s tests, `PulsarMessagingTests`, covered none of this).
-    5. Weak:
-       1. “not published” is read from the failure’s own `effect` field, never by reading the topic.
-       2. Pillar’s no-chunk case asserts only `attempt.isFailure`, not that the failure is `TooLarge`.
-13. **Only `topic://` topics exist**
+    3. Before: chunked, with untyped failures. Now: refused before sending as `Refused.TooLarge`, with typed failures.
+    4. Weak: backlog-weak-tests.md, entries 8 and 9.
+13. **Only `topic://` topics exist.** New, with the `persistent://` cases removed. [Diffs](REVIEW-GUIDE-TEST-DIFFS.md#t13).
     1. /Users/msollecito/coding/workspace/swissknife/modules/messaging/domain/src/test/kotlin/sollecitom/libs/swissknife/messaging/domain/topic/TopicTests.kt:
-       `a protocol of Pulsar's earlier topics is refused`, `parsing a scalable topic`,
-       `no part of a topic's name may contain a sequence the message ID format reserves`.
-    2. Before: `persistent://` and `non-persistent://` parsed. Now: both refused, and a name can’t contain `-:TOPIC:` or
-       `-:ID:`.
-    3. Changed: `parsing a persistent topic with namespace`, `creating a non-persistent topic` and the other persistent
-       cases were removed. The refusal case is new in `aee3f65e`; the scalable cases in `b1b49d6d`; the reserved
-       sequences in `3c9bb9e4`.
-14. **An undecodable message is skipped instead of halting the service**
+       `a protocol of Pulsar's earlier topics is refused`, `no part of a topic's name may contain a sequence the message ID format reserves`.
+    2. Before: `persistent://` and `non-persistent://` parsed. Now: refused.
+14. **An undecodable message is skipped instead of halting the service.** New. [Diffs](REVIEW-GUIDE-TEST-DIFFS.md#t14).
     1. /Users/msollecito/coding/workspace/swissknife/modules/pulsar/messaging/adapter/src/test/kotlin/sollecitom/libs/swissknife/pulsar/messaging/adapter/PulsarStreamConsumerTests.kt:
-       `an undecodable message is skipped, and the next one is handed over`,
-       `a message whose writer schema was deleted is skipped (row 1)`,
-       `a message not acknowledged before a corrupt one is redelivered after a restart`,
-       `two messages received without acknowledging, then a corrupt one, are both redelivered after a restart`.
-    2. Before: a decode failure halted pillar’s processor, and the service crash-looped (the old processor tests in
-       item 15). Now: the consumer acknowledges and logs the message and hands over the next. A skip never acknowledges a
-       message handed over before it.
-    3. New (step 7, `aee3f65e`).
-    4. Weak: the first case asserts only the next value, not that the skip was acknowledged. The moved-segment case’s
-       `backlog == 0` check (item 17) is what covers the acknowledgement.
-15. **A message of an unknown or unsupported type retries in place instead of halting; a fatal failure halts**
-    1. /Users/msollecito/coding/workspace/pillar/modules/messaging/implementation/src/test/kotlin/sollecitom/libs/pillar/messaging/implementation/event/processing/MessagingEventProcessorTests.kt.
-    2. Changed:
-       1. `a message without an event type is retried in place without halting or acknowledging it` was
-          `a message without an event type halts the processor without acknowledging it`. The old test asserted the
-          halt’s failure `isInstanceOf<UndecodableMessageException>()`.
-       2. `a message with an unparseable event type is retried in place without halting or acknowledging it` was
-          `… halts the processor …`. The old test asserted `UndecodableMessageException::eventType == "not an event type"`.
-       3. `an unknown version of a handled event type is retried in place without halting or acknowledging it` was
-          `an unknown version of a handled event type is not acknowledged`. The old test asserted
-          `halted.await()` is `UndecodableMessageException`.
-       4. `a message of a handled type whose value can't be read yet is retried in place until it can` replaced
-          `an undecodable message of a handled type halts the processor without acknowledging it`.
-       5. `waiting for all messages to be acknowledged fails when one of them has no event type` was removed.
-    3. New: `a fatal failure out of a handler halts the processor with it instead of retrying`,
-       `a fatal failure reading a message's value halts the processor instead of retrying`,
-       `a fatal failure out of a handler while the processor is being stopped still halts it`.
-    4. Before: a missing, unreadable or unsupported type halted the processor, and a fatal failure from a handler was
-       retried for ever. Now: the first retries in place until a fix is deployed; the second halts (owner decision I,
-       J5).
-    5. Changed in `a6e55b4` and `fae889e` (Pulsar step 9), J5 cases in `4ad71fa` and `70f6e6f`.
-    6. Weak: the four “retried in place without halting or acknowledging it” cases assert not halted, not acknowledged
-       and the next message not processed. They don’t count retries, and they don’t show the message going through once
-       it becomes readable; only the value-readable-later case does.
-16. **A writer schema that can’t be fetched retries instead of halting**
+       `an undecodable message is skipped, and the next one is handed over`, `a message whose writer schema was deleted is skipped (row 1)`,
+       `a message not acknowledged before a corrupt one is redelivered after a restart`.
+    2. Before: the processor halted and the service crash-looped. Now: skipped, acknowledged and logged.
+    3. Weak: backlog-weak-tests.md, entry 10.
+15. **An unknown or unsupported type retries in place; a fatal failure halts.** Changed and new.
+    [Diffs](REVIEW-GUIDE-TEST-DIFFS.md#t15).
+    1. /Users/msollecito/coding/workspace/pillar/modules/messaging/implementation/src/test/kotlin/sollecitom/libs/pillar/messaging/implementation/event/processing/MessagingEventProcessorTests.kt:
+       the four “… is retried in place without halting or acknowledging it” cases (each was “… halts the processor …”),
+       `a message of a handled type whose value can't be read yet is retried in place until it can`, and
+       `a fatal failure out of a handler halts the processor with it instead of retrying`.
+    2. Before: a missing or unsupported type halted, and a fatal handler failure retried for ever. Now: the reverse.
+    3. Weak: backlog-weak-tests.md, entry 1 (in progress) and entry 15.
+16. **A writer schema that can’t be fetched retries instead of halting.** New. [Diffs](REVIEW-GUIDE-TEST-DIFFS.md#t16).
     1. /Users/msollecito/coding/workspace/swissknife/modules/pulsar/messaging/adapter/src/test/kotlin/sollecitom/libs/swissknife/pulsar/messaging/adapter/PulsarSchemaFetchRetryTests.kt:
        `a message whose writer schema couldn't be fetched decodes once the broker is back`.
     2. /Users/msollecito/coding/workspace/pillar/modules/messaging/pulsar/avro/src/test/kotlin/sollecitom/libs/pillar/messaging/pulsar/avro/PulsarEventProcessorDecodeRetryTests.kt:
-       `a broker paused during the first schema fetch delays the event until it's back, without halting the processor`,
-       and the dropped-connection case.
-    3. Before: halted, like every decode failure. Now: retried in place, and shown as retrying.
-    4. New (step 7; pillar step 9, `a6e55b4`).
-17. **Order holds when a segment changes owner**
+       `a broker paused during the first schema fetch delays the event until it's back, without halting the processor`.
+    3. Before: halted. Now: retried in place, shown as retrying.
+17. **Order holds when a segment changes owner.** New. [Diffs](REVIEW-GUIDE-TEST-DIFFS.md#t17).
     1. PulsarStreamConsumerTests.kt (path in item 14):
        `with more consumers than segments, one stopping with messages unacknowledged hands the segment over, and the next owner resumes at the first of them in order`,
-       `a split mid-stream drains the parent before its children, and each child comes in full order`,
-       `a skip as the last message of a segment that moves lets the release complete, and the new owner continues with nothing redelivered but the skip`.
-    2. Before: v4’s Failover switched at once, so two consumers could process the same messages concurrently (no test).
-       Now: v5 hands a segment over only once its old owner acknowledged what it was given, so order holds, at the cost
-       of a pause.
-    3. New.
-    4. Weak: there is no merge case for the ordered consumer, and no case forces a hand-over under load (parked, F2).
-18. **Consumers join readiness, and a missing topic stops the start-up after the modules start**
+       `a split mid-stream drains the parent before its children, and each child comes in full order`.
+    2. Before: v4’s Failover switched at once. Now: in order, after a pause.
+    3. Weak: backlog-weak-tests.md, entries 3, 4, 14 and 17.
+18. **Consumers join readiness, checked after the modules start.** New. [Diffs](REVIEW-GUIDE-TEST-DIFFS.md#t18).
     1. /Users/msollecito/coding/workspace/swissknife/modules/pulsar/messaging/adapter/src/test/kotlin/sollecitom/libs/swissknife/pulsar/messaging/adapter/consumer/ConsumerHealthTests.kt:
-       `a subscribe refused as busy for hours still never fails readiness`, `a stopped consumer isn't ready, as it consumes nothing any more`,
-       `the readiness wait ends once every topic's first subscribe attempt has an outcome`.
-    2. PulsarStreamConsumerTests.kt: `a consumer of a topic that doesn't exist fails its first readiness check after start, naming the topic`.
-    3. /Users/msollecito/coding/workspace/element-service-example/content/service/test/in-process/src/test/kotlin/sollecitom/services/example/service/test/in_process/InProcessServiceTests.kt:
+       `a subscribe refused as busy for hours still never fails readiness`, `a stopped consumer isn't ready, as it consumes nothing any more`.
+    2. /Users/msollecito/coding/workspace/element-service-example/content/service/test/in-process/src/test/kotlin/sollecitom/services/example/service/test/in_process/InProcessServiceTests.kt:
        `a service whose consumed topic doesn't exist refuses to start, naming the topic`.
-    4. Before: v4’s `start()` failed when a subscribe failed. Now: `start()` retries; readiness fails only for what no
-       retry fixes; services check their modules’ consumers after starting them.
-    5. New (swissknife step 7 and `2c533cc6`; element `de36fb7`).
-    6. Weak: the element case builds a `RecordingProcessHalter` and never checks it (parked).
-    7. Untested: “a failed start halts the process” lives in each starter’s `main`, and no test pins it. The services’
-       containerized tests run a started image, never a failed start.
-19. **Pillar’s factories default to swissknife’s customisations**
+    3. Before: v4’s `start()` failed on a failed subscribe. Now: readiness fails only for what no retry fixes.
+    4. Weak: backlog-weak-tests.md, entry 13; the halt on a failed start is untested (entry 2).
+19. **Pillar’s factories default to swissknife’s customisations.** New. [Diffs](REVIEW-GUIDE-TEST-DIFFS.md#t19).
     1. PulsarFactoryDefaultsTests.kt (path in item 12): `a consumer made without a customizer starts a new subscription from the earliest message`.
-    2. Before: Pulsar’s own defaults (a new subscription from the latest message, batching on, no compression). Now:
-       from the earliest message, no batching or chunking, ZLIB.
-    3. New (`513124d`).
-20. **Element reports only an unavailable Pulsar as a downstream outage**
+    2. Before: Pulsar’s defaults (latest message, batching on). Now: earliest message, no batching or chunking, ZLIB.
+20. **Element reports only an unavailable Pulsar as a downstream outage.** New. [Diffs](REVIEW-GUIDE-TEST-DIFFS.md#t20).
     1. /Users/msollecito/coding/workspace/element-service-example/content/modules/http-event-bridge/adapters/driven/email-notifier/src/test/kotlin/sollecitom/services/example/modules/http_event_bridge/adapters/driven/email_notifier/pulsar/PulsarCompliancePlanLifecycleNotifierTests.kt:
        `Pulsar being unavailable is reported as a downstream outage`, `a refused message passes through unchanged`.
-    2. Before: every `PulsarClientException` became a `DownstreamServiceUnavailableException`. Now: only
-       `Problem.Unavailable` does; a refusal passes through as itself.
-    3. New (`8a38fdd`).
+    2. Before: every Pulsar failure was an outage. Now: only an unavailable Pulsar.
 
 ### SQL and migrations: what callers and operators see
 
-21. **A read states its row cap, and more rows fail**
+21. **A read states its row cap, and more rows fail.** New. [Diffs](REVIEW-GUIDE-TEST-DIFFS.md#t21).
     1. /Users/msollecito/coding/workspace/swissknife/modules/sql/postgres/access/src/test/kotlin/sollecitom/libs/swissknife/sql/postgres/access/SqlClientTests.kt:
        `reading at most one row past the cap`, `writing more rows than the cap reads`.
-    2. Before: R2DBC reads had no cap, and some of element’s reads returned the first of several rows (element
-       `c837aa9` lists them). Now: `RowLimitExceeded`, having read at most one row past the cap.
-    3. New (`091ba21b`).
-    4. Untested at the service level: no element test pins “a second row fails” for its own repositories.
-22. **A cancelled caller stops the running statement**
+    2. Before: no cap, and some reads returned the first of several rows. Now: `RowLimitExceeded`.
+    3. Untested in element: backlog-weak-tests.md, entry 7.
+22. **A cancelled caller stops the running statement.** New. [Diffs](REVIEW-GUIDE-TEST-DIFFS.md#t22).
     1. /Users/msollecito/coding/workspace/swissknife/modules/sql/postgres/access/src/test/kotlin/sollecitom/libs/swissknife/sql/postgres/access/SqlCancellationTests.kt:
        `cancelling long statements in a bounded read, a stream, an update and a batch`, `cancelling thousands of calls after random delays`.
-    2. Before: cancelling a coroutine didn’t stop its query (jdbc-spike.md). Now: the statement is cancelled on the
-       server, and no session or connection leaks.
-    3. New.
-23. **Connection URL options are classified, and refused by name**
+    2. Before: the query ran on. Now: cancelled on the server, with no leaked session.
+23. **Connection URL options are classified, and refused by name.** New. [Diffs](REVIEW-GUIDE-TEST-DIFFS.md#t23).
     1. /Users/msollecito/coding/workspace/swissknife/modules/sql/postgres/connection/src/test/kotlin/sollecitom/libs/swissknife/sql/postgres/connection/UrlOptionsTests.kt:
        `attempting to connect with each refused option, and the host, port and database however spelt`,
        `attempting to connect with a refused option after a '#'`, `attempting to connect with credentials in the URL's user information`.
-    2. Before: none of our code refused an option (a search of the old main sources finds no refusal). Now: each pgjdbc
-       option is honoured with a value check or refused by name at start-up.
-    3. New (`2ab86dde`, `a47541bd`).
-24. **Flyway migrations**
+    2. Before: none of our code refused an option. Now: each is honoured with a check or refused by name at start-up.
+24. **Flyway migrations.** New, replacing the Liquibase tests. [Diffs](REVIEW-GUIDE-TEST-DIFFS.md#t24).
     1. /Users/msollecito/coding/workspace/swissknife/modules/sql/postgres/migrator/flyway/src/test/kotlin/sollecitom/libs/swissknife/sql/postgres/migrator/flyway/PostgresFlywayMigratorTests.kt:
-       `applying a migration whose file name doesn't follow the naming convention`, `applying migrations from a location that doesn't exist`,
-       `applying a migration holding text that looks like a placeholder`, `two migrators applying the same migrations at once`,
-       `a migrator dying while it holds the lock`.
-    2. /Users/msollecito/coding/workspace/swissknife/modules/sql/migrator/flyway/src/test/kotlin/sollecitom/libs/swissknife/sql/migrator/flyway/FlywayDatabaseMigratorTests.kt:
-       `waiting for the migrations lock longer than the migrator's wait`, `cancelling a migrator waiting for the migrations lock`.
-    3. /Users/msollecito/coding/workspace/element-service-example/content/migrator/postgres/test/containerized/src/containerBasedServiceTest/kotlin/sollecitom/services/example/database/postgres/migrator/test/containerized/MigratorImageTests.kt:
-       `running the migrator again changes nothing` (asserts Flyway’s history holds exactly version 1),
-       `the migrator reads POSTGRES_CONNECTION_TIMEOUT as its connection timeout, …`.
-    4. Before: Liquibase changelogs, with our own advisory lock. Now: `V1__name.sql` files under Flyway’s lock. A
-       misnamed file or missing location fails the run, where Flyway alone would only warn; placeholders stay text;
-       the lock wait is bounded (5 minutes) and cancellable.
-    5. New. They replace `LiquibaseDatabaseMigratorTests` and `PostgresAdvisoryLockServiceTests` (deleted). The three
-       Liquibase cases (applying more than once, stopping without connecting, a created user reading and writing) carry
-       over as `applying migrations more than once`, `stopping a migrator that never ran` and
-       `using the schema as a user created to read and write data`, so those contracts are kept.
+       `applying a migration whose file name doesn't follow the naming convention`, `applying a migration holding text that looks like a placeholder`,
+       `two migrators applying the same migrations at once`, `a migrator dying while it holds the lock`.
+    2. /Users/msollecito/coding/workspace/swissknife/modules/sql/migrator/flyway/src/test/kotlin/sollecitom/libs/swissknife/sql/migrator/flyway/FlywayDatabaseMigratorTests.kt
+       and /Users/msollecito/coding/workspace/element-service-example/content/migrator/postgres/test/containerized/src/containerBasedServiceTest/kotlin/sollecitom/services/example/database/postgres/migrator/test/containerized/MigratorImageTests.kt.
+    3. Before: Liquibase changelogs under our own lock. Now: `V1__name.sql` under Flyway’s lock; a misnamed file or a
+       missing location fails the run.
 
 ### Configuration
 
-25. **YAML: colliding keys are refused, and empty documents hold no settings**
+25. **YAML: colliding keys refused, empty documents hold no settings.** New. [Diffs](REVIEW-GUIDE-TEST-DIFFS.md#t25).
     1. /Users/msollecito/coding/workspace/swissknife/modules/configuration/yaml/src/test/kotlin/sollecitom/libs/swissknife/configuration/yaml/YamlConfigurationTests.kt:
        `attempting to read two keys that name the same setting`, `attempting to read one key written twice, once nested and once with dots`,
-       `an empty, a comment-only, a tilde and a null document hold no settings`,
-       `attempting to read YAML with a mapping value where none is allowed names its line and column`.
-       `a key given twice in one map is read as its later value, as before` pins a kept behaviour.
-    2. Before (from the K9 design): colliding keys were folded in `Hashtable` order, so the hash decided which won; an
-       empty or comment-only file threw Jackson’s `MismatchedInputException`; a `null` document threw a
-       `NullPointerException`. Now: `SetTwiceInSource` names the source and both keys; empty documents hold no
-       settings; parse failures name the line and column.
-    3. New (`acd8d25c`, `bf873776`); no YAML test existed before.
+       `an empty, a comment-only, a tilde and a null document hold no settings`.
+    2. Before: the hash decided which colliding key won, and an empty file threw. Now: `SetTwiceInSource`; no settings.
 
 ### Results the failure-policy sweep changed (J)
 
-26. **A check that throws an `Error` fails only that check**
+26. **A check that throws an `Error` fails only that check.** New. [Diffs](REVIEW-GUIDE-TEST-DIFFS.md#t26).
     1. /Users/msollecito/coding/workspace/swissknife/modules/readiness/domain/src/test/kotlin/sollecitom/libs/swissknife/readiness/domain/ReadinessProbesTests.kt:
        `a check that isn't implemented yet beside one that passes`, `a check that fails with an error`.
-    2. Before: the probes caught only `Exception`, so a `NotImplementedError` failed the whole readiness report. Now: that
-       one check fails and the others still report. An `OutOfMemoryError` still propagates.
-    3. New (`ca19802e`, J1).
-27. **`…OrNull` answers stop hiding real failures**
+    2. Before: a `NotImplementedError` failed the whole report. Now: only its own check.
+27. **`…OrNull` answers stop hiding real failures.** New. [Diffs](REVIEW-GUIDE-TEST-DIFFS.md#t27).
     1. /Users/msollecito/coding/workspace/lattice/modules/framework/core/src/test/kotlin/sollecitom/lattice/core/PositionTests.kt:
        `an implementation failing to measure the distance between related positions`.
-       Before: `distanceToOrNull` returned null on any failure. Now: an implementation’s own failure surfaces.
-       New (`96b7a5e`).
     2. /Users/msollecito/coding/workspace/swissknife/modules/avro/schema/repository/domain/src/test/kotlin/sollecitom/libs/swissknife/avro/schema/repository/domain/LocalResourcesAvroSchemaRepositoryTests.kt:
        `a schema on the classpath that can't be read is found, and reading it fails with its own error`.
-       Before: a schema that couldn’t be read was reported as absent. Now: it’s found, and reading it fails with its own
-       error. New (`5cf3ad6d`).
-28. **`…OrFailure` outcomes kept**
+    3. Before: null on any failure. Now: the failure surfaces.
+28. **`…OrFailure` outcomes kept.** New. [Diffs](REVIEW-GUIDE-TEST-DIFFS.md#t28).
     1. /Users/msollecito/coding/workspace/swissknife/modules/correlation/core/test/utils/src/test/kotlin/sollecitom/libs/swissknife/correlation/core/test/utils/access/OrFailureTests.kt:
-       `an authenticated access asked for as one`, `an unauthenticated access asked for as an authenticated one`, and three
-       more.
-    2. Before and now: the same `IllegalStateException` the `…OrThrow()` form throws. The only change is that a
-       cancellation or fatal failure can no longer come back as a `Result`.
-    3. New (`df52068f`). These pin that the contract did not change.
+       the five cases.
+    2. Before and now: the same `IllegalStateException`; these pin that the contract did not change.
 
 ### Builds and images: what users of gradle-plugins see
 
-29. **Builds refuse bypassing the failure policy, and a split BOM family**
+29. **Builds refuse bypassing the failure policy, a floor kept below its minimum, and a split BOM family.** New.
+    [Diffs](REVIEW-GUIDE-TEST-DIFFS.md#t29).
     1. /Users/msollecito/coding/workspace/gradle-plugins/components/base/src/test/kotlin/sollecitom/plugins/conventions/task/failure/policy/FailurePolicyConventionsTests.kt:
        `code that catches everything fails the check, naming the file and line`, `a dropped result of the standard library fails the compile`.
-    2. /Users/msollecito/coding/workspace/gradle-plugins/components/base/src/test/kotlin/sollecitom/plugins/conventions/task/dependency/platform/PlatformAlignmentTests.kt:
-       `checking a family one of whose members another dependency moves to a higher version`.
-    3. /Users/msollecito/coding/workspace/gradle-plugins/components/base/src/test/kotlin/sollecitom/plugins/conventions/task/dependency/version/MinimumDependencyVersionTests.kt:
+    2. /Users/msollecito/coding/workspace/gradle-plugins/components/base/src/test/kotlin/sollecitom/plugins/conventions/task/dependency/version/MinimumDependencyVersionTests.kt:
        `the check fails when a strict version keeps a module below its minimum`, `the check fails when an enforced platform keeps a module below its minimum`.
-    4. Before: a broad catch, a dropped result and a split BOM family all built; with semver4j’s floors, a `strictly`
-       or enforced-platform version below a floor silently won (G1’s review). Now: each fails the build.
-    5. New (`52b5847`, `720aa1b`, `69252e7`).
-    6. Weak: an empty failure handler (`getOrElse {}`) still passes `verifyFailurePolicy` (parked).
-30. **Images: the whole runtime classpath, and native access**
+    3. /Users/msollecito/coding/workspace/gradle-plugins/components/base/src/test/kotlin/sollecitom/plugins/conventions/task/dependency/platform/PlatformAlignmentTests.kt:
+       `checking a family one of whose members another dependency moves to a higher version`.
+    4. Before: each built. Now: each fails the build.
+    5. Weak: backlog-weak-tests.md, entry 5.
+30. **Images: the whole runtime classpath, and native access.** New. [Diffs](REVIEW-GUIDE-TEST-DIFFS.md#t30).
     1. /Users/msollecito/coding/workspace/gradle-plugins/components/base/src/test/kotlin/sollecitom/plugins/conventions/task/jib/JibDockerBuildConventionTests.kt:
        `an image's classpath holds a runtime classpath file that isn't a jar, such as a nar`,
-       `building an image refuses a runtime classpath entry the image can't hold`,
-       `an image's JVM gets the main JVM arguments before the service's own flags`.
-    2. Before: Jib put only `.jar` files on the image’s classpath, and the image JVM ran without
-       `--enable-native-access`. Now: non-jar files go on the classpath, an unplaceable entry fails the build, and the
-       JVM gets native access first.
-    3. New (`149d439`, `165c886`, `9571e37`).
-    4. Weak: these assert the image’s file list and classpath, not that a class in the `.nar` loads. The services’
-       containerized tests, which publish from the image, prove that.
+       `building an image refuses a runtime classpath entry the image can't hold`, `an image's JVM gets the main JVM arguments before the service's own flags`.
+    2. Before: only `.jar` files were on the image’s classpath, and the JVM ran without native access. Now: every
+       runtime file is on the classpath, with native access first.
+    3. Weak: backlog-weak-tests.md, entry 18.
 
 ### Internal, lower priority
 
 These pin mechanics with no contract change, behind the contracts above:
 
 1. /Users/msollecito/coding/workspace/swissknife/modules/pulsar/messaging/adapter/src/test/kotlin/sollecitom/libs/swissknife/pulsar/messaging/adapter/consumer/TopicAcknowledgementsTests.kt:
-   the acknowledgement vectors and held skips behind item 14.
-2. /Users/msollecito/coding/workspace/swissknife/modules/pulsar/messaging/adapter/src/test/kotlin/sollecitom/libs/swissknife/pulsar/messaging/adapter/decoding/PulsarDecodeFailureTests.kt,
-   /Users/msollecito/coding/workspace/swissknife/modules/pulsar/messaging/adapter/src/test/kotlin/sollecitom/libs/swissknife/pulsar/messaging/adapter/decoding/PulsarDecodingBrokerTests.kt
-   and the two `…DecodeFuzzingTests.kt` beside them: the skip-or-retry table behind item 14.
-3. /Users/msollecito/coding/workspace/swissknife/modules/pulsar/messaging/adapter/src/test/kotlin/sollecitom/libs/swissknife/pulsar/messaging/adapter/PulsarPartitionAssignmentAwareConsumerTests.kt
-   and /Users/msollecito/coding/workspace/swissknife/modules/pulsar/messaging/adapter/src/test/kotlin/sollecitom/libs/swissknife/pulsar/messaging/adapter/consumer/PartitionAssignmentsTests.kt:
-   the assignment-aware consumer, which no caller outside swissknife uses.
+   acknowledgement vectors and held skips. [Diffs](REVIEW-GUIDE-TEST-DIFFS.md#i1).
+2. /Users/msollecito/coding/workspace/swissknife/modules/pulsar/messaging/adapter/src/test/kotlin/sollecitom/libs/swissknife/pulsar/messaging/adapter/decoding/PulsarDecodeFailureTests.kt
+   with `PulsarDecodingBrokerTests.kt` and the two `…DecodeFuzzingTests.kt` beside it: the decode table.
+   [Diffs](REVIEW-GUIDE-TEST-DIFFS.md#i2). Weak: backlog-weak-tests.md, entries 6 and 16.
+3. /Users/msollecito/coding/workspace/swissknife/modules/pulsar/messaging/adapter/src/test/kotlin/sollecitom/libs/swissknife/pulsar/messaging/adapter/consumer/PartitionAssignmentsTests.kt
+   and `PulsarPartitionAssignmentAwareConsumerTests.kt`: the assignment-aware consumer. [Diffs](REVIEW-GUIDE-TEST-DIFFS.md#i3).
 4. /Users/msollecito/coding/workspace/swissknife/modules/pulsar/test/utils/src/main/kotlin/sollecitom/libs/swissknife/pulsar/test/utils/PulsarClientInternalsSpecification.kt:
-   that v5’s internals are still reachable.
-5. /Users/msollecito/coding/workspace/swissknife/modules/kotlin/failure-policy/src/test/kotlin/sollecitom/libs/swissknife/kotlin/failure/policy/SuspendRethrowingAfterTests.kt,
-   `FatalFailuresTests.kt` and `RethrowingAfterTests.kt` beside it. The last one’s “a cleanup that fails fatally” pins
-   the behaviour backlog-parked.md calls a defect.
+   v5’s internals stay reachable. [Diffs](REVIEW-GUIDE-TEST-DIFFS.md#i4).
+5. /Users/msollecito/coding/workspace/swissknife/modules/kotlin/failure-policy/src/test/kotlin/sollecitom/libs/swissknife/kotlin/failure/policy/SuspendRethrowingAfterTests.kt
+   beside `RethrowingAfterTests.kt`: the cleanup forms. [Diffs](REVIEW-GUIDE-TEST-DIFFS.md#i5). Weak: backlog-weak-tests.md, entry 12.
 6. /Users/msollecito/coding/workspace/swissknife/modules/sql/postgres/access/src/test/kotlin/sollecitom/libs/swissknife/sql/postgres/access/SqlTransactionTests.kt:
-   transaction joining and streams. Two cases assert only `isFailure()` beside the rows left.
+   transaction rollback. [Diffs](REVIEW-GUIDE-TEST-DIFFS.md#i6). Weak: backlog-weak-tests.md, entry 11.
 7. /Users/msollecito/coding/workspace/swissknife/modules/core/domain/src/test/kotlin/sollecitom/libs/swissknife/core/domain/lifecycle/ProcessHalterTests.kt:
-   how the halt behind items 7 and 15 is forced.
+   how the halt is forced. [Diffs](REVIEW-GUIDE-TEST-DIFFS.md#i7).
 8. /Users/msollecito/coding/workspace/gradle-plugins/components/base/src/test/kotlin/sollecitom/plugins/conventions/AlignedVersionLinesTests.kt:
-   Netty modules resolving to one version.
+   Netty on one version. [Diffs](REVIEW-GUIDE-TEST-DIFFS.md#i8).
 
 ## By change
 
