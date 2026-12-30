@@ -94,7 +94,7 @@ J9 is held to land as J10's first step, and J10 waits on F's steps 6 to 9, so it
 5. **A published module without the Kotlin JVM plugin is refused** with a named problem, since it would otherwise
    publish with no record.
 6. **A published module with no classes and no record is skipped** (lead's decision). A class is any `.class` entry
-   in the published jar other than `module-info.class`, at the root or under `META-INF/versions/`. The comparison runs
+   in the published jar outside `META-INF/`, or under `META-INF/versions/`, other than `module-info.class`. The comparison runs
    `onlyIf` the jar holds a class or the module has a record, read when the task runs. So:
    1. acme-schema-catalogue's four modules publish only resources, its schemas, so they get no record, as
       compatibility rules 1 to 5 govern them;
