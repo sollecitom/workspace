@@ -17,6 +17,8 @@
 >    compile breaks until it exists.
 > 5. **Four Kotlin producers:** swissknife, pillar and lattice first, then gradle-plugins' own record as a later step.
 >    acme-schema-catalogue gets no Kotlin record: its API is its schemas, governed by compatibility rules 1 to 5.
+> 6. **Kotlin is never adopted by the automatic update** (lead's decision). A new Kotlin can change every record with no
+>    API change, so it moves only as its own reviewed batch. `just update-workspace` lists it as held back.
 >
 > **What a record diff means:** a change with no diff under `api-records/` changed no *binary* API. It may still
 > change source API in the ways listed under “What the binary record can't see”, until the source record exists.
@@ -56,12 +58,26 @@
 
 | Step | What | By |
 |---|---|---|
-| 1 | gradle-plugins: the convention, its functional tests, ARCHITECTURE.md's records guide, a release | 6 January 2027 |
+| 1 | gradle-plugins: the convention, its functional tests, ARCHITECTURE.md's records guide, the Kotlin hold, a release | 6 January 2027 |
 | 2 | swissknife, pillar and lattice, after the workspace update brings step 1: each commits its first records, reviewed as a baseline | 8 January 2027 |
 | 3 | gradle-plugins: the source record (below), and each producer's first source records | 13 January 2027 |
 | 4 | gradle-plugins: remove the folder condition, so a published module without records fails | 13 January 2027 |
 | 5 | gradle-plugins: its own records, through `java-gradle-plugin`'s build | after step 4 |
-| 6 | K5's batch 1 | not before step 4 |
+| 6 | K5's batch 1 | not before step 4, and after test 8.7 has shown how hidden constructors appear in the record |
+
+### Release order, with J9 and J10 (proposed)
+
+J9 is held to land as J10's first step, and J10 waits on F's steps 6 to 9, so it comes well after these steps.
+
+1. **Step 1 lands on gradle-plugins main on its own,** without J9, and is released. The folder condition means the
+   workspace update that brings it to every repository fails no build. The Kotlin hold ships in that release, so no
+   Kotlin release can move the producers between their baselines and step 4.
+2. **Steps 2 to 4 follow in order,** each with its own gradle-plugins release where one is needed. Test 8.7's result,
+   known in step 1, settles before step 2 whether K5 keeps hidden constructors or uses companion factories.
+3. **J9 rebases onto main when J10 starts,** as the second to land. If step 5 has landed by then, J9's change also
+   updates gradle-plugins' own records, since `verifyFailurePolicy` is new convention API. No release carries J9
+   together with an API-records step, so a failure after a workspace update points at one change.
+4. **K5's batch 1** comes after step 4, and doesn't wait for J9 or J10.
 
 ## Appendix A: how it works
 
@@ -77,10 +93,15 @@
    `publish-if-changed.sh`, can't publish past a stale record, whatever ran before it.
 5. **A published module without the Kotlin JVM plugin is refused** with a named problem, since it would otherwise
    publish with no record.
-6. **A published module whose jar has no classes is skipped** (lead's decision): the comparison runs `onlyIf` the
-   published jar holds a class, read when the task runs. acme-schema-catalogue's four modules publish only resources, its
-   schemas, so they get no record, as compatibility rules 1 to 5 govern them. Once such a module gains a class, the
-   comparison runs and fails on the missing record, naming the update task, so code can't slip in unrecorded.
+6. **A published module with no classes and no record is skipped** (lead's decision). A class is any `.class` entry
+   in the published jar other than `module-info.class`, at the root or under `META-INF/versions/`. The comparison runs
+   `onlyIf` the jar holds a class or the module has a record, read when the task runs. So:
+   1. acme-schema-catalogue's four modules publish only resources, its schemas, so they get no record, as
+      compatibility rules 1 to 5 govern them;
+   2. once such a module gains a class, the comparison runs and fails on the missing record, naming the update task, so
+      code can't slip in unrecorded;
+   3. a recorded module that loses all its classes still runs the comparison, which fails because its whole API is
+      gone; accepting that deletes the record.
 
 ### Bootstrap: the folder condition
 
@@ -94,14 +115,23 @@
 
 ### Root tasks (`publish-if-changed-conventions`)
 
-1. **`updateApiRecords`** runs each module's `updateKotlinAbi`, creating the folder on first use, and deletes orphaned
-   records.
-2. **`writeApiRecords`** copies each module's freshly written dump into `build/api-records/…`, in the same layout, so
-   `diff -r api-records build/api-records` shows every change at once. It's never committed. It's configuration-cache
-   compatible: its inputs and outputs are files and providers, with no `Project` at execution time.
+1. **`updateApiRecords`** is the only way records are accepted, and the only task the docs and failure messages name.
+   For each published module it runs `updateKotlinAbi` when the jar holds a class, and deletes the module's record when
+   it holds none, so no empty record is ever committed. It creates the folder on first use, deletes orphaned records,
+   and writes `api-records/kotlin-version`. Running a module's `updateKotlinAbi` alone isn't supported: it leaves
+   `kotlin-version` as it was, and the comparison reads it only to explain a failure.
+2. **`writeApiRecords`** copies each module's freshly written dump into `build/api-records/…`, in the same layout and
+   under the same class rule, so `diff -r api-records build/api-records` shows every change at once. It's never
+   committed. It's configuration-cache compatible: its inputs and outputs are files and providers, with no `Project`
+   at execution time.
 3. **`checkApiRecordOrphans`**, wired into `check`, fails when `api-records/` holds a record for a module that's gone
    or no longer published, naming it and the update task. It ignores `api-records/kotlin-version`, which belongs to no
    module.
+4. **Isolated projects:** the root never reads another project's model. Each published module exposes its record path
+   as an outgoing variant with its own attribute (`maven-publish-conventions` adds it). The root adds every project as
+   a dependency of one resolvable configuration and reads the variants through a lenient artifact view, so an
+   unpublished project contributes nothing. This is the aggregation pattern Gradle's isolated-projects mode allows.
+   `writeApiRecords` collects the dumps the same way.
 
 ### Kotlin upgrades
 
@@ -110,14 +140,29 @@ The dump comes from the Kotlin Gradle plugin, so a Kotlin version can change eve
 1. **A Kotlin bump in gradle-plugins lands as one batch,** as J10 does: the gradle-plugins release, and in each
    producer a change that only regenerates its records, reviewed. It's made on a tree with no other change, so every
    diff in it comes from the Kotlin version, and no other API change is accepted with it.
-2. **The records note the Kotlin version that wrote them** (`api-records/kotlin-version`). When it differs from the
-   build's, a failing comparison says so: the records were written by Kotlin X, this build uses Y, so regenerate them
-   in the Kotlin upgrade's batch.
+2. **The records note the Kotlin version that wrote them** (`api-records/kotlin-version`, written by
+   `updateApiRecords`). When it differs from the build's, a failing comparison says so: the records were written by
+   Kotlin X, this build uses Y, so regenerate them in the Kotlin upgrade's batch.
+3. **The automatic update never adopts Kotlin** (lead's decision). Without this, `just update-workspace` would adopt a
+   Kotlin release once it passed the release-age gate, publish gradle-plugins, and move every producer onto it in the
+   same run, failing every producer whose record changed: J9's lesson again.
+   1. **What's held:** every catalog entry in the Kotlin family, meaning group `org.jetbrains.kotlin` or a group
+      starting with `org.jetbrains.kotlin.` (the Gradle plugin markers). This includes the Kotlin Gradle plugin and
+      `kotlin-reflect`, but not `org.jetbrains.kotlinx`, whose libraries don't write the records.
+   2. **Where:** one selector rule, beside `ReleaseAgeGate`, used by `DependencyUpdateConvention` (every repository's
+      catalog: the producers declare their own `kotlin` version too) and by gradle-plugins' own `versionCatalogUpdate`,
+      which applies the age rule by hand today. The current version is always admitted, as the age gate admits it.
+   3. **How it's reported:** through the gate's reporting, as “Holding back `<module>:<version>`: Kotlin moves only in
+      its own batch, because it rewrites the API records”. Every “Holding back” line in a recipe's output already
+      reaches the HELD BACK section of the update summary (`held_release_lines` in `scripts/workspace.sh`, tested in
+      `scripts/test-update-summary.sh`), so a newer Kotlin shows there with no change to the scripts.
+   4. **How Kotlin then moves:** the upgrade batch edits `kotlin` in each catalog by hand.
 
 ### What the binary record holds, and what it can't see
 
 It holds the JVM view: each public class and member with its erased signature. That includes what the compiler
-generates: `copy`, `componentN`, `$default` methods, `@JvmOverloads` overloads, companion members, the `…Kt` classes
+generates: `copy`, `componentN`, functions' `$default` methods, constructors' synthetic defaults constructors
+(`<init>(…, int, DefaultConstructorMarker)`), `@JvmOverloads` overloads, companion members, the `…Kt` classes
 of top-level declarations, and the mangled names of functions taking value classes.
 
 It can't see these source breaks:
@@ -129,7 +174,8 @@ It can't see these source breaks:
 5. typealiases;
 6. opt-in markers;
 7. `operator`, `infix` and `fun interface`;
-8. default values, beyond the existence of a `$default` method;
+8. default values, beyond the existence of a function's `$default` method or a constructor's synthetic one taking a
+   `DefaultConstructorMarker`;
 9. `const` values;
 10. new sealed subclasses and enum cases, which show only as additions, though they break a caller's exhaustive
     `when`.
@@ -152,10 +198,14 @@ It can't see these source breaks:
    folder and the records.
 4. Where the folder exists, a published module without its record fails.
 5. A record whose module was deleted, or is no longer published, fails `checkApiRecordOrphans`, and
-   `updateApiRecords` deletes it. `api-records/kotlin-version` is never reported.
-6. An unpublished module gets no record, and a published module without the Kotlin plugin is refused. A published
-   module whose jar holds only resources passes with no record, and fails, naming the missing record, once it gains a
-   class.
+   `updateApiRecords` deletes it. `api-records/kotlin-version` is never reported. The orphan check and
+   `writeApiRecords` also pass with isolated projects on (`org.gradle.unsafe.isolated-projects=true`).
+6. An unpublished module gets no record, and a published module without the Kotlin plugin is refused. Under the class
+   rule:
+   1. a published module whose jar holds only resources (and a `module-info.class`) passes, and `updateApiRecords`
+      and `writeApiRecords` write no record for it;
+   2. once it gains a class, it fails, naming the missing record;
+   3. a recorded module that loses all its classes fails, and `updateApiRecords` deletes its record.
 7. The record sits at the root path that mirrors the module's.
 8. What the record pins:
    1. an `internal` declaration stays out, and an `@PublishedApi internal` one stays in;
@@ -164,11 +214,17 @@ It can't see these source breaks:
    4. a companion extension shows;
    5. a new sealed subclass shows as an addition;
    6. `@JvmOverloads` shows its overloads;
-   7. a constructor kept as `@Deprecated(level = DeprecationLevel.HIDDEN)`, and its `$default` synthetic, stay in the
-      record, so removing one fails (the K5 sweep's way of adding a property relies on it).
-9. A comparison failing after a Kotlin version change says so.
+   7. a constructor kept as `@Deprecated(level = DeprecationLevel.HIDDEN)` stays in the record, and so does its
+      synthetic defaults constructor, `<init>(…, int, DefaultConstructorMarker)`, so removing either fails. The K5
+      sweep's way of adding a property relies on it, so this test lands before K5's batch 1. If it shows the record
+      drops synthetic or hidden members, the records can't enforce that rule, and K5 uses companion factories with a
+      private constructor for the types that gain properties instead (lead's decision, in the K5 plan).
+9. A comparison failing after a Kotlin version change says so. `updateApiRecords` rewrites `api-records/kotlin-version`.
 10. `writeApiRecords` and the comparison run with the configuration cache on, and the cache entry is reused when
     nothing changed.
+11. The Kotlin hold: given a catalog with `kotlin` at one version and a newer one old enough to pass the age gate, the
+    catalog update keeps the current version and prints “Holding back …” for it, both through
+    `DependencyUpdateConvention` and through gradle-plugins' own build. An `org.jetbrains.kotlinx` entry still updates.
 
 ### A guide to reading the records (in gradle-plugins' ARCHITECTURE.md)
 
@@ -178,9 +234,12 @@ It can't see these source breaks:
    extension to another file renames its class, a real binary break that the record shows as a removal and an
    addition.
 3. **Hidden constructors are kept on purpose:** when a property is added, the old constructor stays, with its
-   defaults, as `@Deprecated(level = DeprecationLevel.HIDDEN)`, so compiled callers keep linking. Each added property
-   leaves one for good. It's how compatibility is kept, not a deprecation cycle, so a record showing them is right,
-   and removing one is a binary break.
+   defaults, as `@Deprecated(level = DeprecationLevel.HIDDEN)`, so compiled callers keep linking. That includes its
+   synthetic defaults constructor, `<init>(…, int, DefaultConstructorMarker)`, which callers that omitted arguments
+   link to. Each added property leaves one for good. It's how compatibility is kept, not a deprecation cycle, so a
+   record showing them is right, and removing one is a binary break. If test 8.7 shows the record can't see them,
+   the types gaining properties use companion factories with a private constructor instead, and this entry changes
+   with it.
 4. **Proposed policy, not adopted here:** published files with top-level declarations name their class with
    `@file:JvmName`, so moving code between files can't break callers. It's its own decision, since it changes every
    such file.
@@ -190,9 +249,11 @@ It can't see these source breaks:
 1. **Every API change needs an update step,** and a stale record fails the build and publication until it's accepted.
 2. **Kotlin upgrades become a batch** across producers (above).
 3. **A repository without records isn't compared** until step 4, but validation runs, so step 4 is a small change.
-4. **acme-schema-catalogue** gets no record: its modules' jars hold no classes, so the comparison skips them, and
-   compatibility rules 1 to 5 govern its schemas.
-5. **The J9 and J10 sequence:** this touches the same convention plugins as J9. Whichever lands second rebases.
+4. **acme-schema-catalogue** gets no record: its modules' jars hold no classes, so neither the comparison nor the
+   update touches them, and compatibility rules 1 to 5 govern its schemas.
+5. **A newer Kotlin waits** in the HELD BACK section of every update summary until its batch is made.
+6. **The J9 and J10 sequence:** this touches the same convention plugins as J9. Whichever lands second rebases. The
+   release order is in the plan.
 
 ### Review
 
