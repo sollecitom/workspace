@@ -4,6 +4,8 @@
 > /Users/msollecito/coding/workspace, the plan ([README.md](README.md)) and the change list ([CHANGES.md](CHANGES.md)).
 > Where the plan and the code disagree, this guide follows the code and says so. CHANGES.md has the code examples
 > (before and after); this guide doesn’t repeat them and links to its sections instead.
+> The design notes, spike and benchmark reports and upstream drafts were deleted on 30 December 2026 once finished;
+> links to them point to workspace commit , which still has them.
 
 Every repository’s `main` now carries the library switches the owner asked for: Liquibase became Flyway; R2DBC, Spring
 and Reactor became JDBC with HikariCP on virtual threads; the Pulsar client moved from v4 to v5 on native scalable
@@ -495,7 +497,7 @@ Commits are short hashes per repository, the main ones first; “and fixes” me
    kept through v5’s internal listener; consumers are `ReadinessAware` and services add them to readiness; the
    receive queue stays 1,000 per segment (owner); the message size limit is a setting (5 MiB default); chunking off.
 2. **Why:** the owner adopted v5 on 28 December 2026; the blocker (writer-schema decoding) was solved with
-   `Schema.autoConsume()` and our own resolution. Design: [../pulsar-v5-migration-design.md](../pulsar-v5-migration-design.md); CHANGES.md section 1.
+   `Schema.autoConsume()` and our own resolution. Design: [../pulsar-v5-migration-design.md](https://github.com/sollecitom/workspace/blob/5387af2/analysis/pulsar-v5-migration-design.md); CHANGES.md section 1.
 3. **Strictly better:**
    1. An undecodable message or a null value is skipped (acknowledged and logged); before, it halted the processor
       and the service crash-looped.
@@ -540,7 +542,7 @@ Commits are short hashes per repository, the main ones first; “and fixes” me
    `sql-postgres-access` (the client), replace `sql-reactive-utils` and `sql-postgres-utils`; R2DBC, Reactor and
    Spring left the catalogs and the service images; element’s repositories call the new client.
 2. **Why:** owner-approved spike: R2DBC hung in a streamed-read load test and didn’t stop a running query on
-   cancellation; JDBC loaded 2,860 classes instead of 5,099. Designs: [../jdbc-switch-design.md](../jdbc-switch-design.md), [../jdbc-spike.md](../jdbc-spike.md); CHANGES.md section 2.
+   cancellation; JDBC loaded 2,860 classes instead of 5,099. Designs: [../jdbc-switch-design.md](https://github.com/sollecitom/workspace/blob/5387af2/analysis/jdbc-switch-design.md), [../jdbc-spike.md](https://github.com/sollecitom/workspace/blob/5387af2/analysis/jdbc-spike.md); CHANGES.md section 2.
 3. **Strictly better:**
    1. A cancelled caller cancels the statement it is running; before, the query ran on.
    2. A standalone read states its row cap, and a read expecting one row fails on a second; before, some of element’s
@@ -653,7 +655,7 @@ Commits are short hashes per repository, the main ones first; “and fixes” me
    parse strictly, refuse numbers that would narrow, decompress gzip within the limit, and answer lens failures with a
    body instead of a reason phrase.
 2. **Why:** the adoption report’s ranked items 1 to 14 (README.md), approved by the owner. Designs:
-   [change-a-designs.md](change-a-designs.md); CHANGES.md sections 8 to 11.
+   [change-a-designs.md](https://github.com/sollecitom/workspace/blob/5387af2/analysis/library-feature-adoption/change-a-designs.md); CHANGES.md sections 8 to 11.
 3. **Strictly better:** malformed JSON (trailing garbage, unquoted keys, trailing commas, lone surrogates) is refused
    before the schema check; a refusal names the kind and position, never the text; silent number narrowing is
    refused by name; inline `const` is validated again (the substitute dropped it); a lens failure text with a line
@@ -677,7 +679,7 @@ Commits are short hashes per repository, the main ones first; “and fixes” me
    `verifyFailurePolicy` in every build (J9); the Pulsar and SQL sites and `suspendRethrowingAfter` (J10).
 2. **Why:** hand-written catch-alls lost fatal failures and cancellation (pillar’s processor retried an
    `OutOfMemoryError` for ever; `runCatching` swallowed interruptions). Design:
-   [../failure-policy-sweep-design.md](../failure-policy-sweep-design.md), section 9 lists every behaviour change;
+   [../failure-policy-sweep-design.md](https://github.com/sollecitom/workspace/blob/5387af2/analysis/failure-policy-sweep-design.md), section 9 lists every behaviour change;
    CHANGES.md section 16.
 3. **Strictly better (from the design’s section 9):** fatal failures pass on everywhere; interruptions are kept;
    cleanup rolls back on an `Error` too and a failing rollback no longer replaces the original failure; one throwing
@@ -707,8 +709,8 @@ Commits are short hashes per repository, the main ones first; “and fixes” me
       quantifier; User-Agent analysis capped and gated (the gate’s removal, the owner’s decision of 30 December 2026,
       is on swissknife branch `remove-ua-gate` and lands with the next release).
 2. **Why:** K6 halts on a `StackOverflowError`, so every recursive reader of request input had to be bounded first;
-   K-b is api-and-sdk-design rule 14. Designs: [../backlog-k-design.md](../backlog-k-design.md),
-   [../k6-fatal-errors-in-requests-design.md](../k6-fatal-errors-in-requests-design.md); CHANGES.md sections 12 to 14.
+   K-b is api-and-sdk-design rule 14. Designs: [../backlog-k-design.md](https://github.com/sollecitom/workspace/blob/5387af2/analysis/backlog-k-design.md),
+   [../k6-fatal-errors-in-requests-design.md](https://github.com/sollecitom/workspace/blob/5387af2/analysis/k6-fatal-errors-in-requests-design.md); CHANGES.md sections 12 to 14.
 3. **Changed:** every client sees a new error body format; a content type no lens accepts gets 415 with a body (it got
    an empty one); a User-Agent beyond K11’s caps gets an unknown client, and until the gate’s removal lands, so
    does one that finds no analysis free within 5 ms (Review first, item 27).
@@ -730,7 +732,7 @@ Commits are short hashes per repository, the main ones first; “and fixes” me
 1. **What:** YAML reading moved from `configuration-http4k` to `configuration-yaml`; `StandardEnvironment` takes
    sources as environments; a build check keeps Jackson, YAML and kotlin-reflect off `configuration-http4k`.
 2. **Why:** no starter reads YAML, but every starter carried Jackson 2, SnakeYAML and kotlin-reflect (about 7.5 MB).
-   Design: [../k9-yaml-configuration-design.md](../k9-yaml-configuration-design.md); CHANGES.md section 15.
+   Design: [../k9-yaml-configuration-design.md](https://github.com/sollecitom/workspace/blob/5387af2/analysis/k9-yaml-configuration-design.md); CHANGES.md section 15.
 3. **Strictly better:** an unreadable YAML source is refused naming source, line and column; two keys naming one
    setting are refused.
 4. **Back in the images through Pulsar:** the migrator images lose those jars; the service images carry Jackson 2 and SnakeYAML
@@ -840,9 +842,9 @@ The window the owner asked about opens with a separate pass, from modulith-examp
    J10 reviewers’ findings already on main, and the J9 empty-handler gap: [../backlog-parked.md](../backlog-parked.md).
    Its K2 and K3 entries now sit under “Landed after all” (section 13).
 2. API records (AR): scrapped by the owner; step 1 shipped in gradle-plugins 1.0.68 and was removed in 1.0.70:
-   [../api-records-design.md](../api-records-design.md).
+   [../api-records-design.md](https://github.com/sollecitom/workspace/blob/5387af2/analysis/api-records-design.md).
 3. K5’s data-class sweep: dropped (the data-class rule belongs to another project); plan kept in
-   [../k5-data-class-sweep-plan.md](../k5-data-class-sweep-plan.md).
+   [../k5-data-class-sweep-plan.md](https://github.com/sollecitom/workspace/blob/5387af2/analysis/k5-data-class-sweep-plan.md).
 4. K13 and K14 (warming the User-Agent analyser, a pool for analyses): dropped; K11’s gate is being removed on
    the owner’s decision of 30 December 2026 (swissknife branch `remove-ua-gate`, lands with the next release); the
    K13 design is on workspace branch `k13-design`.

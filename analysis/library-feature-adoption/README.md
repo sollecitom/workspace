@@ -1,15 +1,16 @@
 # Are we using what our upgraded libraries offer?
 
 Written 28 December 2026, 18:44 GMT, from three sections researched against official release notes and checked
-against the jars we use:
+against the jars we use (these files, and the designs and drafts this plan links to, were deleted on 30 December 2026
+once finished; the links point to workspace commit `5387af2`, which still has them):
 
-1. [language-build-test.md](language-build-test.md): JDK, Kotlin, kotlinx, Gradle and its plugins, JUnit, assertk,
+1. [language-build-test.md](https://github.com/sollecitom/workspace/blob/5387af2/analysis/library-feature-adoption/language-build-test.md): JDK, Kotlin, kotlinx, Gradle and its plugins, JUnit, assertk,
    Testcontainers.
-2. [messaging-data-identity.md](messaging-data-identity.md): Pulsar, Avro, NATS, Postgres and R2DBC, Keycloak,
+2. [messaging-data-identity.md](https://github.com/sollecitom/workspace/blob/5387af2/analysis/library-feature-adoption/messaging-data-identity.md): Pulsar, Avro, NATS, Postgres and R2DBC, Keycloak,
    Liquibase.
-3. [http-security-observability-other.md](http-security-observability-other.md): http4k, Jetty, OpenAPI validation,
+3. [http-security-observability-other.md](https://github.com/sollecitom/workspace/blob/5387af2/analysis/library-feature-adoption/http-security-observability-other.md): http4k, Jetty, OpenAPI validation,
    jose4j, logging and metrics, JSON, ids, and every other catalog entry.
-4. [alternatives.md](alternatives.md): better alternatives to the libraries we use. Most choices stay best; the gains
+4. [alternatives.md](https://github.com/sollecitom/workspace/blob/5387af2/analysis/library-feature-adoption/alternatives.md): better alternatives to the libraries we use. Most choices stay best; the gains
    are mostly removals (Guava, semver4j, git-version, unused Bouncy Castle jars), two version mismatches in the
    images (reactor-netty, kotlin-reflect), and a supply-chain gap (updates adopt a release the moment it appears).
    org.json and jose4j stay: kotlinx-serialization is less strict, and Nimbus lacks a released ML-DSA.
@@ -69,10 +70,10 @@ Smaller items, each in its section:
    in `V4SchemaWrapper`, which reports no versioning, so `decode` always gets a null version. Pulsar's own
    `Schema.generic(SchemaInfo)` keeps versioning and resolves the writer schema into ours as the reader, and
    `nativeObject()` gives the Avro `GenericRecord` our serdes take (traced in 5.0.2's sources; a probe against a real
-   broker is part of the design). Design: [../pulsar-v5-migration-design.md](../pulsar-v5-migration-design.md).
+   broker is part of the design). Design: [../pulsar-v5-migration-design.md](https://github.com/sollecitom/workspace/blob/5387af2/analysis/pulsar-v5-migration-design.md).
 2. **Stay on Gradle 9** until Jib stops calling `Task.getProject()` at execution time (version-catalog-update 1.1.3 already stopped). Recorded as decision 14 in modulith-example's docs/gradle-configuration-speed-plan.md (change E, landed 30 December 2026).
 3. **K-b's decisions, deleted public APIs and departures from its design**, recorded when K-b lands: the decision
-   records and the as-built list in [../backlog-k-design.md](../backlog-k-design.md) (sections “Decision records” and
+   records and the as-built list in [../backlog-k-design.md](https://github.com/sollecitom/workspace/blob/5387af2/analysis/backlog-k-design.md) (sections “Decision records” and
    “As built: deleted public APIs and departures from this design”).
 
 ## Owner decisions
