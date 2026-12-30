@@ -110,7 +110,7 @@ How the work runs (lead's decision, 29 December 2026, after the machine overload
    2. Batch L, one agent, landing as swissknife 1.0.114 and pillar 1.0.77: the User-Agent analysis gate removed (owner: “Keep it unchecked … we can do this at gateway level at some point. Remove the limit”), the input caps kept, and the analyser built at start-up again, as before K11 (owner); the processor's retry tests assert the source's reports (owner); the services and examples move onto both.
    3. Owner decisions: pillar's producers keep swissknife's defaults (no batching, ZLIB); every repo's checked main is pushed to `library-adoption-review` on GitHub for review, `main` untouched until the owner has reviewed; the review guide's tests section lists the tests pinning contract changes.
    4. facts reached main (30 December 2026): the owner's uncommitted edits (Gradle 9.9.3, named context parameters in the exercise's test) committed as they were, the G1 branch on top (gradle-plugins 1.0.72, swissknife 1.0.112), 15 tests green; branch `library-adoption-g1` merged.
-8. **How the work runs:** one heavy job at a time, started only while the one-minute load is below 25 (owner, 29 December 2026: build less, one build at a time, build once at the end of each batch); other agents share the machine.
+9. **How the work runs:** one heavy job at a time, started only while the one-minute load is below 25 (owner, 29 December 2026: build less, one build at a time, build once at the end of each batch); other agents share the machine.
 
 | Change | Contents | Repo | Status |
 |---|---|---|---|
