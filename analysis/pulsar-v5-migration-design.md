@@ -56,7 +56,7 @@ Breaking changes land in swissknife’s Pulsar modules, in `messaging-domain` (`
 
 ## 1. Probe results
 
-The probes were throwaway Gradle projects using Testcontainers and our test utilities’ image, run with `--no-daemon`, and the scratch areas are deleted. The snippets in section 10 keep what matters.
+The probes were throwaway Gradle projects using Testcontainers and our test utilities’ image, run with `--no-daemon`, and the scratch areas are deleted. The snippets in section 12 keep what matters.
 
 | # | Question | Result |
 |---|---|---|
@@ -767,7 +767,7 @@ Steps 1 to 6 are single changes; a step that changes what a workspace repository
     1. The examples repository.
     2. swissknife’s README: settings, L and the receive queue among them, with the memory bound and one sentence on sizing for it (keep ((Q + 2)·S + Q + S + 2 + E)·L within heap plus `MaxDirectMemorySize` for the segments an instance may hold, raising those, lowering L or choosing a smaller queue; splits add segments up to the broker’s `scalableTopicMaxSegments`); one sentence that a segment moving or splitting waits about Q times the handler’s time, so a service with a slow handler lowers its queue and raises its hand-over limit (section 3.2, item 4.4); one sentence that chunking is off by default, and why; one line to raise L together with the broker’s limit (and BookKeeper’s), every broker first; one line that a message larger than the consumer’s limit blocks a split, and raising the consumer’s limit clears it (section 3.3); and the requirements for operators: automatic topic creation off; `scalableTopicEntryBucketBudget=1` and `scalableTopicEntryBucketMaxPerSegment=1` for per-segment order, set before any topic is created, with how to check and fix existing topics; when autoscaling splits on a consumer joining; the `rebucketSegment` note; the broker’s `maxMessageSize`, never lowered for a topic in use; the two PIP-70 settings for `logEntry`; and that caches kept per partition need keying by key on a broker that shares segments by key (section 3.12).
     3. The release notes: skip instead of crash loop, fatal JVM failures halting, receive-order (cumulative) acknowledgement, chunking off by default, the value limit L, the receive queue as a consumer option at 1,000 as before, with the pause when a segment changes hands, a shared consumer instead of `SubscriptionType.Shared`, `MessagePublishingFailed`’s problem, strict JSON, partitions as segments and the assignment events’ new ordering; and, from step 9’s fix rounds, `OutsideText` public in `core-domain` (escaping and capping text from outside the process before it’s logged; `Happening.Type.parse` quotes its value through it), `PulsarAdmin.dispatching` in `pulsar-test-utils`, `ReceivedMessage`’s new `processingFailed`, `acknowledgementFailed` and `processingEnded` (no-ops by default, which a wrapping implementation must forward), pillar’s processor halting on a fatal failure from any path and showing its retries in the consumer’s health detail, and pillar’s `processAndWaitUntilAllAcked` failing at the first retry.
-    4. A decision record, with the owner’s decisions of section 4 and their evidence.
+    4. A decision record, with the owner’s decisions of section 4 and their evidence: section 11, with the release notes in section 10, since the workspace keeps neither elsewhere.
     5. The Pulsar section of /Users/msollecito/coding/workspace/analysis/library-feature-adoption/messaging-data-identity.md, pointing here.
 
 13. **swissknife `messaging-domain`, each part's grammar in `Topic.of`.** `Topic.of` enforces the per-part grammar `Topic.parse` applies, so no two topics share a full name (tenant `a/b` with namespace `c`, and tenant `a` with namespace `b/c`, do today; section 3.5, item 1.2.1). Its own change, after step 12. Reviewers: two (a published contract guarding a wire format).
@@ -868,7 +868,41 @@ Steps 1 to 6 are single changes; a step that changes what a workspace repository
    3. a public assignment listener (section 3.11, item 4).
 3. **Not asked yet:** a sticky segment assignment (section 7, risk 9), and a way past a message the consumer won’t deliver that stops a split, since `skipMessages` answers 404 for `segment://` topics (section 3.3; rows 34 and 35 of section 1).
 
-## 10. Appendix: the probes’ key checks
+## 10. Release notes
+
+For the batch that lands steps 7 to 12 (section 5). Breaking changes first.
+
+1. **Pulsar’s v5 client and scalable topics.** Topics are `topic://tenant/namespace/name`; a partition is a segment, and a message’s ID names its segment. Consumers are a Stream consumer (ordered per segment) or a shared consumer over v5’s Queue consumer, from its own factories, in place of `SubscriptionType.Shared`. Services set 10 initial segments, as their topics had 10 partitions.
+2. **Skip instead of crash loop.** A message no environment could ever decode is logged and skipped; anything that could decode later is retried in place. A fatal JVM failure (running out of memory or stack, a class that can’t link) halts the process instead.
+3. **Receive-order acknowledgement.** Acknowledging a message acknowledges every message received before it from its topic: acknowledge only once done with every earlier one.
+4. **Chunking off by default**; a value above the limit L is refused. L, `<root>.message.size.limit`, defaults to `5MiB`, the broker’s default, and moves with the broker’s `maxMessageSize`.
+5. **The receive queue is a consumer option**, `PulsarStreamConsumerOptions.receiveQueueSize`, 1,000 per segment by default, as before. A segment that changes hands waits for its old owner to handle what it prefetched, up to about the queue times the handler’s time (12.7 seconds at 1,000 with a 10 ms handler).
+6. **Settings.** `<root>.lookup.timeout` and `<root>.configuration.*` are gone, reported as unknown; new `<root>.consumer.hand.over.limit` (`2m`) and `<root>.message.size.limit` (`5MiB`).
+7. **`MessagePublishingFailed`** says whether trying again can help: refused or unavailable.
+8. **Strict JSON**: `JsonParsing.Malformed` and the decoding table refuse what org.json used to accept.
+9. **Partition-assignment events** come in order with the messages: assigned before a partition’s first message, unassigned once it’s released.
+10. **Published additions**: `OutsideText` in `core-domain` (escaping and capping text from outside the process before it’s logged; `Happening.Type.parse` quotes its value through it); `PulsarAdmin.dispatching` and `PulsarAdmin.grantedPermits` in `pulsar-test-utils`; `ReceivedMessage`’s `processingFailed`, `acknowledgementFailed` and `processingEnded` (no-ops by default, which a wrapping implementation must forward); `ServiceModule.readinessChecks`, which services add to their driven adapters’ readiness.
+11. **pillar**: the processor halts on a fatal failure from any path and shows its retries in the consumer’s health detail; `processAndWaitUntilAllAcked` fails at the first retry; consumer factories take their options, from `eventConsumerOptions(environment)`.
+12. **gradle-plugins**: netty-tcnative has its own floor, 2.0.87.Final, on its 2.0.x line, outside the `io.netty` group floor.
+13. **Services**: `-XX:MaxDirectMemorySize=512m` in their images; consumers in their readiness checks; the no-broker contract test in each starter.
+
+## 11. Decision records
+
+Entries for the project’s decision records when the batch lands, each with its evidence.
+
+1. **Move to the v5 client and scalable topics** (owner). Evidence: the probes of section 1 and the four questions answered there; the capability the owner chose v5 for (section 6).
+2. **Keep the partition-assignment-aware consumer, on v5’s internal assignment listener, failing closed; a partition is a segment** (owner, 29 December 2026). Evidence: rows 29 and 30 of section 1; section 3.11.
+3. **Chunking off by default, with a safe default and one line of docs over machinery around Pulsar’s behaviour** (owner, 29 December 2026). Evidence: rows 25 and 27 of section 1 (a chunked value lost on a segment move).
+4. **L defaults to `5MiB`, the broker’s default, raised with the broker’s** (owner, 29 December 2026). Evidence: row 21 and row 31 of section 1; section 3.3.
+5. **An API with no users isn’t deleted for that; flawed ones are fixed** (owner, 29 December 2026). Evidence: section 3.11, items 2.6 and 9.
+6. **No dead letter queue; skip only bytes no environment could decode** (owner). Evidence: the decoding table of section 3.3.
+7. **PIP-70’s broker-entry index keeps working** (owner). Evidence: row 20 of section 1; section 3.13.
+8. **Results stay Kotlin flows** (owner). Evidence: section 3.14, row 28.
+9. **A receive queue of 1,000 per segment by default, as v4** (lead, 30 December 2026, within the owner’s bar that nobody sees worse behaviour than the product we replace). Evidence: the benchmark of section 5, step 7, item 5.4 (a queue of 10 kept 1% to 3% of 1,000’s throughput at 1 ms to 5 ms of latency; none up to 200 reached 80%); memory within 12 messages of v4’s at 10 segments (section 3.3). The pause when a segment changes hands is the open question to the owner (section 4), measured at 1.6 seconds at 100 and 12.7 seconds at 1,000 with a 10 ms handler.
+10. **The netty-tcnative floor at 2.0.87.Final and the `io.netty` floor at 4.2.20.Final** (lead, 30 December 2026). Evidence: the CVE review of section 5, step 7, item 8.5; risk 26.
+11. **`ServiceModule.readinessChecks`, so services add their modules’ consumers to their readiness** (lead, 30 December 2026, for steps 10 and 11). Evidence: section 3.9, item 2.
+
+## 12. Appendix: the probes’ key checks
 
 ```kotlin
 // Writer's own schema, then our resolution to the reader's.
@@ -932,7 +966,7 @@ session.javaClass.getDeclaredMethod("setListener", type).apply { isAccessible = 
 // segment:// admin (row 35): topics().skipMessages / skipAllMessages / getStats -> 404; scalableTopics().getSegmentStats works.
 ```
 
-## 11. Sources
+## 13. Sources
 
 1. Pulsar 5.0.2 sources jars from Maven Central:
    1. `pulsar-client-api-v5`;
