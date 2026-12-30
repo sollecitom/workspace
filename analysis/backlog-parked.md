@@ -99,13 +99,17 @@
 
 Found by J5's reviewers, all already on pillar main before J5.
 
-1. **Reliability gap, reported to the owner: a message source that ends stops processing silently.**
-   1. **Problem.** If the message flow completes normally (a consumer closed under the processor, say), the
-      processor's coroutine ends with no halt and no log. The instance stops consuming while it still looks healthy,
-      since readiness doesn't read the processor.
-   2. **What I'd do.** Treat a flow that completes outside a stop as the processor being unable to go on: halt with a
-      failure saying the message source ended (or at least log it at error level), with a test of a finite flow.
-   3. **Why.** A silent stop is the worst outcome for a consumer: messages pile up and nothing shows it.
+1. **Not a defect with a real consumer: a finite flow passed to `withMessages` ends processing silently.**
+   1. **Problem.** If the message flow completes normally, the processor's coroutine ends with no halt and no log.
+      A consumer's flow can't do that: swissknife's `MessageConsumer.messages` and `StreamConsumer.messages` loop
+      while the coroutine is active, so they end only through the processor's own `stop()`, and a consumer closed
+      underneath makes `receive()` throw, which halts. Only a hand-built finite flow given to `withMessages` (as
+      tests do) reaches the silent end. The comment on `processing` (“whatever ends the flow of messages, other than
+      the processor being stopped, halts it”) overstates this one case.
+   2. **What I'd do.** Nothing in the code; at most make the comment say a flow completing normally ends the
+      processor without a halt.
+   3. **Why.** The owner pointed out the streams are hot and a processor is only closed explicitly; the code agrees.
+      My earlier “reliability gap” wording was wrong.
 2. **The halt is logged before it starts.**
    1. **Problem.** `halt` logs the failure, then calls `onFatalFailure`. If the log write blocks (a full stdout pipe,
       the case `ProcessHalter`'s deadline guards against), the halt never starts.
