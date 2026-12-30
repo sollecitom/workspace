@@ -89,14 +89,27 @@ and old callers that omitted such an argument link to the compiler's synthetic c
 (`<init>(int, String, int, DefaultConstructorMarker)`). So:
 
 1. **When a property is added, the old constructor stays with its defaults,** marked
-   `@Deprecated(level = DeprecationLevel.HIDDEN)`. Kotlin calls then resolve to the new primary constructor, with no
-   ambiguity, and the old JVM signatures, the synthetic `$default` one included, stay for compiled callers. Dropping the
-   defaults instead would remove the synthetic constructor (a binary break), and keeping a visible one would make calls
-   that omit arguments ambiguous (a compile error).
-2. **The API records enforce it:** they flag a removed constructor. Hidden declarations compile as synthetic, so the API
-   records' functional tests include one confirming that a hidden constructor and its generated default constructor
-   still appear in the record.
-3. **The trade-off, stated in the convention guide:** each added property leaves one hidden constructor in the class
+   `@Deprecated(level = DeprecationLevel.HIDDEN)`, and delegates to the new primary constructor, passing the new
+   property's default. Overload resolution doesn't see hidden declarations, so Kotlin calls resolve to the new primary
+   constructor with no ambiguity. The old JVM signatures stay for compiled callers, including its synthetic defaults
+   constructor, `<init>(…, int, DefaultConstructorMarker)`. Dropping the defaults instead would remove that synthetic
+   constructor (a binary break), and keeping a visible one would make calls that omit arguments ambiguous (a compile
+   error).
+2. **The new property goes last, with a default,** so every existing call, positional or named, still compiles
+   against the new primary constructor. A property with no sensible default for old callers can't be added this way:
+   it's a breaking change, and needs its own decision.
+3. **A test per added property** calls the constructor without the new argument, positionally and with named
+   arguments, so a call that stops compiling fails the build.
+4. **The API records enforce the binary half:** they flag a removed constructor. Hidden declarations compile as
+   synthetic, so the API records' functional test 8.7 confirms that a hidden constructor and its synthetic defaults
+   constructor still appear in the record. That test lands before batch 1.
+5. **If test 8.7 shows the record drops them** (lead's decision): the records can't enforce this rule, so the types
+   that gain properties use companion factories with a private constructor (option 2) instead of hidden
+   constructors.
+6. **What only the source record catches:** reordering or renaming a kept constructor's parameters keeps its JVM
+   signature when the types match, so the binary record misses it, while callers using named arguments or positional
+   source break. Only the source record (the API records design's step 3) catches that.
+7. **The trade-off, stated in the convention guide:** each added property leaves one hidden constructor in the class
    for good. That's how compatibility is kept, not a deprecation cycle: they're never removed.
 
 Why option 1. It costs nothing now. It keeps the types' construction as readable as today. And the API
