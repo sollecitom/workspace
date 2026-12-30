@@ -189,3 +189,13 @@ Rules about how I write docs and status reports are in
 
 28. **Docs follow behaviour.** Each batch updates the project's plans and decision records. A changed rule updates
     every doc that states it, in the same batch. Plans give each step a status.
+
+## Staying on the goal
+
+29. **Every change serves the goal.** Before starting a change, check it against the goal I gave. A bug or risk found
+    on the way that's already there is mentioned to me and goes on the backlog; it isn't fixed in passing, and it
+    doesn't open a rabbit hole of designs and reviews unless achieving the goal needs it. A follow-up to a follow-up is
+    the warning sign. A new problem our own change would introduce doesn't land: rework or withdraw the change so the
+    problem never exists, rather than adding changes to compensate for it. Example: a cap on concurrent User-Agent
+    parsing, added while hardening the request path, dropped analytics during start-up; two more designs were opened
+    to compensate, neither part of the goal, and the cap was taken out instead.
