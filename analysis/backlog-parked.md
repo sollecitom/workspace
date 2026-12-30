@@ -148,6 +148,16 @@ Found by the hostile reviewer of `suspendRethrowingAfter`; module-wide and alrea
    `failureAfterCleanUp` does.
 3. **Why.** The policy's answer about a failure shouldn't depend on how often the failure is asked.
 
+## J10: element's failed-start test doesn't check its halter (element `InProcessServiceTests`, low)
+
+Found by J10's reviewer; already on main before J10.
+
+1. **Problem.** “a service whose consumed topic doesn't exist refuses to start” passes a fresh `RecordingProcessHalter()`
+   that nothing checks, so a halt during the failed start would go unnoticed.
+2. **What I'd do.** Keep the halter in a value and call `assertNoHalts()` after the stop, as the K6 follow-up did for the
+   contract specifications.
+3. **Why.** A test that builds a halter should say whether it halted.
+
 ## Dropped, kept for the record
 
 1. **K5, the data-class sweep.** The owner: the data-class rule belongs to another project, not these Kotlin
