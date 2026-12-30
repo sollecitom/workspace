@@ -77,8 +77,8 @@
    `publish-if-changed.sh`, can't publish past a stale record, whatever ran before it.
 5. **A published module without the Kotlin JVM plugin is refused** with a named problem, since it would otherwise
    publish with no record.
-6. **A published module with no main code is skipped:** the comparison runs `onlyIf` the module has Kotlin or Java main
-   sources (read as a file tree when the task runs). acme-schema-catalogue's four modules publish only resources, its
+6. **A published module whose jar has no classes is skipped** (lead's decision): the comparison runs `onlyIf` the
+   published jar holds a class, read when the task runs. acme-schema-catalogue's four modules publish only resources, its
    schemas, so they get no record, as compatibility rules 1 to 5 govern them. Once such a module gains a class, the
    comparison runs and fails on the missing record, naming the update task, so code can't slip in unrecorded.
 
@@ -154,7 +154,8 @@ It can't see these source breaks:
 5. A record whose module was deleted, or is no longer published, fails `checkApiRecordOrphans`, and
    `updateApiRecords` deletes it. `api-records/kotlin-version` is never reported.
 6. An unpublished module gets no record, and a published module without the Kotlin plugin is refused. A published
-   module with only resources passes with no record, and fails, naming the missing record, once it gains a class.
+   module whose jar holds only resources passes with no record, and fails, naming the missing record, once it gains a
+   class.
 7. The record sits at the root path that mirrors the module's.
 8. What the record pins:
    1. an `internal` declaration stays out, and an `@PublishedApi internal` one stays in;
@@ -185,7 +186,7 @@ It can't see these source breaks:
 1. **Every API change needs an update step,** and a stale record fails the build and publication until it's accepted.
 2. **Kotlin upgrades become a batch** across producers (above).
 3. **A repository without records isn't compared** until step 4, but validation runs, so step 4 is a small change.
-4. **acme-schema-catalogue** gets no record: its modules have no main code, so the comparison skips them, and
+4. **acme-schema-catalogue** gets no record: its modules' jars hold no classes, so the comparison skips them, and
    compatibility rules 1 to 5 govern its schemas.
 5. **The J9 and J10 sequence:** this touches the same convention plugins as J9. Whichever lands second rebases.
 
