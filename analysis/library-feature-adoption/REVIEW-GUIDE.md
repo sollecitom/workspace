@@ -189,213 +189,380 @@ build logic that changes what the images hold, and licence policy.
 
 ## Tests to review
 
-Ranked the same way: the tests that carry the most behaviour come first, the Pulsar ones at the top. For each test:
-what it proves, and what to check as you read it. “Weak” means the test checks that something happened, not what
-came of it.
+These are the tests that pin what a caller, client, operator or consumer now sees differently from before this work,
+grouped by change. Each entry gives the file and test names, the contract (“before: …; now: …”), and whether the tests
+are new or changed. For a changed test, it gives what the old assertion said, from git history. The before-states come
+from the old tests, the commit messages or the designs, as noted. “Weak” means the test checks that something
+happened, not what came of it. Tests that pin only internal mechanics are in the short list at the end.
 
-1. /Users/msollecito/coding/workspace/swissknife/modules/pulsar/messaging/adapter/src/test/kotlin/sollecitom/libs/swissknife/pulsar/messaging/adapter/PulsarStreamConsumerTests.kt
-   1. Proves, against a real broker: a split drains the parent before its children, each in order; with more
-      consumers than segments, one consumer holds a segment, and on a stop the next one resumes at the first
-      unacknowledged message, in order; a skip held as a segment’s last message holds back the children and the move
-      until it’s acknowledged; dedup loses no message when 65 segments are held; the receive queue reaches the broker as
-      permits; a `receive()` that timed out while retrying a decode hands that message over next and doesn’t
-      acknowledge it; a corrupt message never acknowledges messages handed over before it.
-   2. Check: the hand-over and moved-segment cases wait for `backlog(...) == 0` before asserting, which is what proves
-      acknowledgements (skips included) reached the broker. The receive-queue case reads `grantedPermits` from the
-      broker; the case above it reads the queue back through the same internals that set it, so only the broker read is
-      independent.
-   3. Weak:
-      1. “an undecodable message is skipped, and the next one is handed over” asserts only the next value. It doesn’t
-         show the skip was acknowledged; the moved-segment case’s backlog check is what covers that.
-      2. The ordered consumer has a split case but no merge case; merges are tested only through the
-         assignment-aware consumer’s events (item 6).
-      3. No case forces the ordered hand-over deterministically under load; this is parked in F2.
-      4. The `collectAcknowledging` helper drops any non-fatal failure, a failing `acknowledge()` included. Cases
-         without a backlog check would miss a failing acknowledgement (parked, J10 follow-ups).
-2. /Users/msollecito/coding/workspace/swissknife/modules/pulsar/messaging/adapter/src/test/kotlin/sollecitom/libs/swissknife/pulsar/messaging/adapter/consumer/TopicAcknowledgementsTests.kt
-   1. Proves: a vector never names a position not yet consumed; a skip after an unacknowledged message is held until
-      that message is acknowledged; an acknowledgement that failed to send is planned again and releases nothing; a
-      segment leaves the vectors once its latest position is acknowledged.
-   2. Check: each case asserts the exact vectors planned, not only that a plan exists. This is the unit proof of
-      “a skip never acknowledges past a message still being handled”.
-3. /Users/msollecito/coding/workspace/swissknife/modules/pulsar/messaging/adapter/src/test/kotlin/sollecitom/libs/swissknife/pulsar/messaging/adapter/PulsarProducerTests.kt
-   1. Proves: a value of exactly the size limit is published, one byte over is refused as too large and not
-      published, the limit applies before compression, a value under ours but over the broker’s limit is refused, a full
-      memory limit fails at once, and a closed producer and a missing topic are typed refusals.
-   2. Check: each refusal case asserts the refusal’s type and its `effect`, `NotPublished`.
-   3. Weak: “not published” is read from the failure’s own declared `effect`, not by reading the topic, so a value
-      refused but still written would pass. A consumer read after each refusal would prove it.
-4. /Users/msollecito/coding/workspace/swissknife/modules/pulsar/messaging/adapter/src/test/kotlin/sollecitom/libs/swissknife/pulsar/messaging/adapter/decoding/PulsarDecodeFailureTests.kt
-   and /Users/msollecito/coding/workspace/swissknife/modules/pulsar/messaging/adapter/src/test/kotlin/sollecitom/libs/swissknife/pulsar/messaging/adapter/decoding/PulsarDecodingBrokerTests.kt
-   1. Proves: every row of the decode table has a case; corrupt bytes skip, while failures that more resources or a
-      fix could decode retry; a failure with a Pulsar client exception in its chain, or without stack frames, is never
-      skipped. The broker file produces each row’s real bytes (truncated, bad varint, union index out of range, missing
-      writer schema) through Pulsar.
-   2. Check: the unit file builds its failures by hand with invented stack frames (`thrownAt`). It proves the
-      classifier, not that Pulsar or Avro throw those shapes; the broker file and the fuzz tests tie the table to real
-      shapes. Read which rows have a broker case and which only have a hand-built one.
-5. /Users/msollecito/coding/workspace/swissknife/modules/pulsar/messaging/adapter/src/test/kotlin/sollecitom/libs/swissknife/pulsar/messaging/adapter/decoding/AvroDecodeFuzzingTests.kt
-   and /Users/msollecito/coding/workspace/swissknife/modules/pulsar/messaging/adapter/src/test/kotlin/sollecitom/libs/swissknife/pulsar/messaging/adapter/decoding/JsonDecodeFuzzingTests.kt
-   1. Proves: no decode outcome over random inputs falls outside the table, and an input skipped in one reader mode
-      is skipped in the other and on a larger stack.
-   2. Check: the seed is reported on failure.
-   3. Weak by design: these prove consistency (no unmatched outcome, the same verdict everywhere), not that any skip
-      is right. They don’t replace item 4.
-6. /Users/msollecito/coding/workspace/swissknife/modules/pulsar/messaging/adapter/src/test/kotlin/sollecitom/libs/swissknife/pulsar/messaging/adapter/PulsarPartitionAssignmentAwareConsumerTests.kt
-   and /Users/msollecito/coding/workspace/swissknife/modules/pulsar/messaging/adapter/src/test/kotlin/sollecitom/libs/swissknife/pulsar/messaging/adapter/PulsarPartitionAssignmentAwareSharedSegmentTests.kt
-   1. Proves, against a broker: each partition is assigned before its first message; a moved segment is unassigned
-      only once its last message is acknowledged; a split unassigns the parent and assigns each child before its first
-      message, and a merge does the same for both parents; a stopped consumer unassigns what it held; a consumer given
-      only a share of a segment closes and fails readiness.
-   2. Check: the assertions are on the order of events against messages (assigned before the first message,
-      unassigned after the last acknowledgement), not only on the set of events.
-7. /Users/msollecito/coding/workspace/swissknife/modules/pulsar/messaging/adapter/src/test/kotlin/sollecitom/libs/swissknife/pulsar/messaging/adapter/consumer/PartitionAssignmentsTests.kt
-   1. Proves the locking: once stopped, a message is refused rather than handed over after its partition was
-      unassigned; events are emitted outside the lock, in the order the steps ran.
-   2. Check: the “outside the lock” case needs a second thread that would deadlock if the lock were held; confirm it
-      would.
-8. /Users/msollecito/coding/workspace/swissknife/modules/pulsar/messaging/adapter/src/test/kotlin/sollecitom/libs/swissknife/pulsar/messaging/adapter/consumer/ConsumerHealthTests.kt
-   and /Users/msollecito/coding/workspace/swissknife/modules/pulsar/messaging/adapter/src/test/kotlin/sollecitom/libs/swissknife/pulsar/messaging/adapter/consumer/ConsumerFatalFailureTests.kt
-   1. Proves: a subscribe refused as busy, for hours, never fails readiness; a stopped consumer isn’t ready; a retried
-      message shows in the detail, escaped, with readiness staying green; a fatal failure while subscribing closes the
-      consumer, so `receive()` throws it.
-   2. Check: “stays ready” cases assert readiness itself, not just the absence of an exception.
-9. /Users/msollecito/coding/workspace/swissknife/modules/pulsar/messaging/adapter/src/test/kotlin/sollecitom/libs/swissknife/pulsar/messaging/adapter/PulsarSchemaFetchRetryTests.kt
-   1. Proves: a message whose writer schema couldn’t be fetched decodes once the broker is back (retried, not
-      skipped).
-   2. Check: it asserts the message’s value arrives after recovery, which is the outcome that separates a retry from a
-      skip.
-10. /Users/msollecito/coding/workspace/swissknife/modules/pulsar/test/utils/src/main/kotlin/sollecitom/libs/swissknife/pulsar/test/utils/PulsarClientInternalsSpecification.kt
-    1. Proves without a broker that every internal the internals module reaches still exists in this Pulsar version.
-       It runs in swissknife, pillar and each service’s starter.
-    2. Check: it covers each reach the internals module makes (receive queue, acknowledgement vector, positions,
-       assignment listener); a reach missing here fails only in production.
-11. /Users/msollecito/coding/workspace/pillar/modules/messaging/implementation/src/test/kotlin/sollecitom/libs/pillar/messaging/implementation/event/processing/MessagingEventProcessorTests.kt
-    1. Proves: a failing handler is retried in place, with doubling delays, before the next message; a fatal failure
-       from reading a value, from a handler, from the source, or carried in a JDK wrapper during a stop halts the
-       processor with that failure; an unhandled type is acknowledged without reading its value; a logged type header
-       can’t forge a line.
-    2. Check: the handler-retry case asserts the exact attempts and the virtual time (strong). The halt cases assert
-       the failure the halter got is the original, not a wrapper.
-    3. Weak:
-       1. The four “… is retried in place without halting or acknowledging it” cases (no event type, unparseable type,
-          unknown version, mismatched type) assert not halted, not acknowledged and the next message not processed.
-          They don’t count retries, and they don’t show that the message goes through once it becomes readable, so a
-          processor that stalled after one attempt would pass. The value-readable-later case shows recovery for
-          values only.
-       2. “processing events by reacting / ignoring them” assert only that messages were acknowledged, not what the
-          handler received (the dispatch case covers routing).
-12. /Users/msollecito/coding/workspace/pillar/modules/messaging/pulsar/avro/src/test/kotlin/sollecitom/libs/pillar/messaging/pulsar/avro/PulsarEventProcessorDecodeRetryTests.kt
-    and /Users/msollecito/coding/workspace/pillar/modules/messaging/pulsar/avro/src/test/kotlin/sollecitom/libs/pillar/messaging/pulsar/avro/PulsarFactoryDefaultsTests.kt
-    1. Proves, with a broker paused or its connection dropped during the first schema fetch: the event is delayed,
-       not skipped, and the processor doesn’t halt. Also proves pillar’s new defaults: a new subscription starts from
-       the earliest message, and a producer doesn’t chunk.
-    2. Check: the defaults file is the one place the earliest-message behaviour change is pinned; read it as the
-       contract for callers.
-13. /Users/msollecito/coding/workspace/swissknife/modules/kotlin/failure-policy/src/test/kotlin/sollecitom/libs/swissknife/kotlin/failure/policy/SuspendRethrowingAfterTests.kt
-    1. Proves `suspendRethrowingAfter` (J10, the transaction rollback’s form): a fatal cleanup failure is thrown,
-       unwrapped, with the block’s failure suppressed onto it; a caller’s cancellation is left untouched by a failing
-       cleanup, a shared parent’s included; an interruption from a cleanup leaves the thread’s flag alone.
-    2. Check: the cancellation cases assert the exact exception instance that propagates (`isSameInstanceAs`), not
-       only its type.
-14. /Users/msollecito/coding/workspace/swissknife/modules/kotlin/failure-policy/src/test/kotlin/sollecitom/libs/swissknife/kotlin/failure/policy/FatalFailuresTests.kt
-    1. Proves `isFatal` and its JDK transport wrappers: a wrapper of a wrapper carrying a fatal failure is fatal; a
-       library’s own wrapper isn’t; a looping chain and an unreadable cause end the walk; many callers unwrapping at
-       once suppress only one wrapper.
-    2. Check: which wrappers count as transport wrappers is the policy’s biggest judgement call; the parameterised
-       list is where it’s stated.
-15. /Users/msollecito/coding/workspace/swissknife/modules/kotlin/failure-policy/src/test/kotlin/sollecitom/libs/swissknife/kotlin/failure/policy/SuspendCatchingFailuresTests.kt
-    and /Users/msollecito/coding/workspace/swissknife/modules/kotlin/failure-policy/src/test/kotlin/sollecitom/libs/swissknife/kotlin/failure/policy/RethrowingAfterTests.kt
-    1. Proves: a timeout inside the block is a failure while the caller’s own cancellation propagates; out of memory
-       and a class that can’t link are rethrown; an interruption is kept.
-    2. Pins a known gap: `RethrowingAfterTests`’ “a cleanup that fails fatally” asserts that an `OutOfMemoryError` from
-       the cleanup is suppressed onto a non-fatal failure, which is the behaviour backlog-parked.md calls a defect (J10
-       section). If that item is picked up, this test changes with it.
-16. /Users/msollecito/coding/workspace/swissknife/modules/sql/postgres/access/src/test/kotlin/sollecitom/libs/swissknife/sql/postgres/access/SqlTransactionTests.kt
-    1. Proves: a nested call joins the outer transaction, and joining with a stricter definition is refused; a
-       rollback over a broken connection; a stream lives only inside its transaction; writing while collecting a
-       stream; a held connection refuses calls after its scope ended.
-    2. Check: each case asserts the rows left in the table, which is the real outcome.
-    3. Weak: “writing through a second client inside the first client’s transaction, which rolls back” and “using a
-       transaction from a coroutine outside its context” assert the attempt only `isFailure()`. A rollback failure
-       replacing the action’s own failure would still pass (listed in backlog-parked.md, J10 follow-ups).
-17. /Users/msollecito/coding/workspace/swissknife/modules/sql/postgres/access/src/test/kotlin/sollecitom/libs/swissknife/sql/postgres/access/SqlCancellationTests.kt
-    1. Proves: 2,000 calls cancelled at random delays leave no server session and a full pool; long statements in a
-       bounded read, a stream, an update and a batch are cancelled on the server; a refused dispatcher task fails its
-       caller; commit and rollback after the executor shut down.
-    2. Check: the stress case asserts `sessionsOf(name) == 0` and that all 8 connections can be held afterwards. That
-       is the leak proof, so confirm it runs after every cancellation has settled.
-18. /Users/msollecito/coding/workspace/swissknife/modules/sql/postgres/connection/src/test/kotlin/sollecitom/libs/swissknife/sql/postgres/connection/UrlOptionsTests.kt
-    1. Proves: each refused URL option is refused, however spelt, and after a `#`; credentials in the URL’s user
-       information are refused; options the driver reads are honoured.
-    2. Check: the refused list matches `RefusedUrlOptions.kt`, and the refusal text never echoes a value.
-19. /Users/msollecito/coding/workspace/swissknife/modules/sql/postgres/migrator/flyway/src/test/kotlin/sollecitom/libs/swissknife/sql/postgres/migrator/flyway/PostgresFlywayMigratorTests.kt
-    and /Users/msollecito/coding/workspace/swissknife/modules/sql/migrator/flyway/src/test/kotlin/sollecitom/libs/swissknife/sql/migrator/flyway/FlywayDatabaseMigratorTests.kt
-    1. Proves: two migrators at once run the migrations once (`migrationRuns() == 1`); a migrator dying while holding
-       the lock lets the next one run; a misnamed file or a missing location fails; placeholders stay text; the lock
-       wait is bounded and cancellable; a database’s Flyway settings can’t switch our checks off.
-    2. Check: the concurrency cases use gates to force the interleaving instead of sleeping, so they’re deterministic.
-20. /Users/msollecito/coding/workspace/element-service-example/content/migrator/postgres/test/containerized/src/containerBasedServiceTest/kotlin/sollecitom/services/example/database/postgres/migrator/test/containerized/MigratorImageTests.kt
-    1. Proves, on the built migrator image: it migrates, a second run changes nothing, and a bad
-       `POSTGRES_CONNECTION_TIMEOUT` is refused before migrating.
-    2. Check: “changes nothing” asserts both exit codes and that Flyway’s history holds exactly version 1, so it
-       checks the history, not only the exit code.
-21. /Users/msollecito/coding/workspace/swissknife/modules/core/domain/src/test/kotlin/sollecitom/libs/swissknife/core/domain/lifecycle/ProcessHalterTests.kt
-    1. Proves: the halt exits non-zero from another thread; the deadline forces termination after the grace period
-       and starts before logging; logging that fails or blocks for good, an interrupted deadline, or a deadline thread
-       that can’t start still ends in a halt; concurrent fatal failures give one halt.
-    2. Check: the “blocks for good” cases really block the logger (not just delay it).
-22. /Users/msollecito/coding/workspace/swissknife/modules/web/api/utils/src/test/kotlin/sollecitom/libs/swissknife/web/api/utils/api/HttpApiFatalFailureTests.kt
-    1. Proves (K6): a fatal failure in an endpoint, a filter or while a body is copied halts, naming the method and
-       path without the query; an ordinary exception doesn’t halt; two at once give one halt; the halting handler is
-       outermost; bodies nested to the parsing and validation limits are read on a request thread without overflow.
-    2. Check: the endpoint case asserts status 500 and the halt; whether the body is the fixed `http.server-failed`
-       problem isn’t asserted here.
-23. /Users/msollecito/coding/workspace/swissknife/modules/json/utils/src/test/kotlin/sollecitom/libs/swissknife/json/utils/checker/BoundedSchemaNestingRuleTests.kt
-    and /Users/msollecito/coding/workspace/swissknife/modules/json/utils/src/test/kotlin/sollecitom/libs/swissknife/json/utils/checker/BoundedRecursivePatternRuleTests.kt
-    1. Proves (K11): self-referring and dynamic-reference schemas are refused; depth adds up through references,
-       combinators and arrays, with the boundary at exactly the maximum; the path caps; a schema shaped like the
-       workspace’s deepest is accepted; the pattern allow-list.
-    2. Check: each cap has an at-the-limit case and a one-over case.
-24. /Users/msollecito/coding/workspace/swissknife/modules/web/client-info/analyzer/src/test/kotlin/sollecitom/libs/swissknife/web/client/info/analyzer/ConcurrentAnalysesTests.kt
-    and /Users/msollecito/coding/workspace/swissknife/modules/web/client-info/analyzer/src/test/kotlin/sollecitom/libs/swissknife/web/client/info/analyzer/NestedUserAgentTests.kt
-    1. Proves (K11’s caps): 50 distinct real User-Agents analysed all at once each get their client; nested,
-       over-long and over-punctuated User-Agents are refused before Yauaa runs, quickly and without overflowing a
-       512 KiB stack. K11’s analysis gate and its tests were removed on the owner’s decision of 30 December 2026.
-    2. Check: the concurrency test releases every analysis together on virtual threads and asserts none gets an
-       unknown client; it pins that a burst is analysed, not how many analyses run at once, which nothing bounds
-       (the owner’s choice).
-25. /Users/msollecito/coding/workspace/swissknife/modules/json/parsing/src/test/kotlin/sollecitom/libs/swissknife/json/parsing/JsonParsingTests.kt
-    1. Proves: everything RFC 8259 refuses is refused, valid JSON parses, bytes that aren’t UTF-8 are refused, a
-       refusal never repeats the text, a repeated name is refused, org.json’s stack overflow is thrown as itself, and
-       nesting at the limit works on the smallest stack a service runs with.
-    2. Check: the refused and accepted lists are parameterised; read them as the definition of “strict”.
-26. /Users/msollecito/coding/workspace/element-service-example/content/service/test/in-process/src/test/kotlin/sollecitom/services/example/service/test/in_process/InProcessServiceTests.kt
-    1. Proves: a service whose consumed topic doesn’t exist refuses to start, naming the topic (the start-up order).
-    2. Weak: it builds a `RecordingProcessHalter` and never checks it, so a halt during the failed start would go
-       unnoticed (parked, J10).
-27. /Users/msollecito/coding/workspace/gradle-plugins/components/base/src/test/kotlin/sollecitom/plugins/conventions/task/jib/JibDockerBuildConventionTests.kt
-    1. Proves: a `.nar` on the runtime classpath is in the image and on its classpath, after the service’s own entries;
-       an entry no image can hold fails the build; the image JVM gets the main arguments first.
-    2. Check: it asserts the image’s file list and classpath, not that a class in the `.nar` loads. The services’
-       containerized tests, which publish from the image, are what prove that.
-28. /Users/msollecito/coding/workspace/gradle-plugins/components/base/src/test/kotlin/sollecitom/plugins/conventions/AlignedVersionLinesTests.kt
-    1. Proves: a Netty module asked for at an older patch, directly or brought by a library, resolves to the rest of
-       Netty’s version; `netty-tcnative`, on its own line, is left alone.
-    2. Check: the transitive case reproduces the real one (`async-http-client` bringing `netty-codec-http2`).
-29. /Users/msollecito/coding/workspace/gradle-plugins/components/base/src/test/kotlin/sollecitom/plugins/conventions/task/failure/policy/FailurePolicyRuleTests.kt
-    and /Users/msollecito/coding/workspace/gradle-plugins/components/base/src/test/kotlin/sollecitom/plugins/conventions/task/failure/policy/FailurePolicyConventionsTests.kt
-    1. Proves (J9): catching a root type, directly, through import aliases or chains of typealiases, as a later catch
-       clause, or through Flow’s `catch`, is refused; comments, strings and look-alike declarations aren’t; a dropped
-       standard-library result fails the compile; only the module holding the policy may catch everything, in main code
-       only.
-    2. Check: what the rule lets through. Empty failure handlers (`getOrElse {}`) aren’t refused (parked, J9
-       follow-up).
-30. /Users/msollecito/coding/workspace/gradle-plugins/components/base/src/test/kotlin/sollecitom/plugins/conventions/task/dependency/platform/PlatformAlignmentTests.kt
-    and /Users/msollecito/coding/workspace/gradle-plugins/components/base/src/test/kotlin/sollecitom/plugins/conventions/task/dependency/version/MinimumDependencyVersionTests.kt
-    1. Proves: a family member moved above its BOM’s version fails `check` (a test dependency included), unless a
-       floor raised it; floors resolve upward and are checked after resolution.
-    2. Check: the case G1’s review found (a `strictly` or enforced-platform version below a floor) is covered by name.
+### HTTP: what clients see
+
+1. **Request bodies over the limit get 413, and a stalled body gets 408**
+   1. /Users/msollecito/coding/workspace/swissknife/modules/web/api/utils/src/test/kotlin/sollecitom/libs/swissknife/web/api/utils/api/HttpApiTests.kt:
+      `declaring a body over the maximum size`, `sending a chunked body over the maximum size`,
+      `sending a body that stops arriving`.
+   2. /Users/msollecito/coding/workspace/pillar/modules/web/api/test/utils/src/main/kotlin/sollecitom/libs/pillar/web/api/test/utils/ErrorsEndpointHttpTestSpecification.kt
+      (runs in every service endpoint’s contract tests): `attempting to send a request body over the size limit`,
+      `… without declaring its length`, `attempting to send a gzipped request body that decompresses to more than the size limit`.
+   3. Before: http4k capped only gzipped bodies (at 10 MB); a plain body of any size reached the handler. Now: 413
+      over `request.body.max.size` (`1MiB` by default) before any filter reads the body, also for chunked and
+      decompressed bodies; 408 when a body stops arriving.
+   4. New: swissknife `390269fc` and `ab4703e3`. The pillar three are new in `a416a5c`, where they asserted status 413
+      only; `189df93` (K-b) changed them to assert the problem body
+      `HttpFailure.Refused.requestBodyTooLarge(maximumSizeInBytes = …)`.
+2. **A gzipped body must be one well-formed gzip member**
+   1. /Users/msollecito/coding/workspace/pillar/modules/web/api/utils/src/test/kotlin/sollecitom/libs/pillar/web/api/utils/filters/StandardHttpFilterTests.kt:
+      `a gzipped body of many empty members is refused with 400 before the handler reads it`,
+      `a gzipped body with content after its member is refused with 400`,
+      `a gzipped body whose checksum doesn't match its content is refused with 400`,
+      `a gzipped body that decompresses to more than the maximum request body size is refused with 413 …`.
+   2. Before: decompressed with `GZIPInputStream`, which reads concatenated members. Now: exactly one member,
+      checked whole, within the body limit.
+   3. New (file created in `ebf39e1`; one-member cases `edca4c3`).
+3. **Malformed JSON is refused, and refusals never quote the text**
+   1. /Users/msollecito/coding/workspace/swissknife/modules/json/parsing/src/test/kotlin/sollecitom/libs/swissknife/json/parsing/JsonParsingTests.kt:
+      `attempting to parse text that isn't standard JSON`, `attempting to parse an object that repeats a name`,
+      `attempting to parse a malformed text whose refusal could repeat part of it`, `attempting to parse bytes that aren't UTF-8`.
+   2. /Users/msollecito/coding/workspace/pillar/modules/web/api/utils/src/test/kotlin/sollecitom/libs/pillar/web/api/utils/filters/correlation/GatewayInfoContextParsingFilterTests.kt:
+      `an invocation context header whose JSON has content after it is rejected`,
+      `an invocation context header whose bytes aren't UTF-8 is rejected`.
+   3. Before: org.json, even in strict mode, accepted trailing garbage, unquoted keys and trailing commas, and its
+      messages quoted the text. Now: anything RFC 8259 doesn’t allow, plus lone surrogates, is refused before parsing.
+      The refusal names the kind and position, never the text. The header gets 400 with a typed refusal.
+   4. New: swissknife `5df31855` (moved to `json-parsing` in `6f3516d9`; repeated names in `d539f005`); pillar
+      `0ad648e`.
+4. **Numbers written as text, and numbers that would narrow, are refused**
+   1. /Users/msollecito/coding/workspace/swissknife/modules/json/utils/src/test/kotlin/sollecitom/libs/swissknife/json/utils/JsonExtensionsTests.kt:
+      `an int written as text is refused, since only a JSON number is a number`, `a long written as text is refused, …`,
+      `an int array item written as text is refused, naming the item and the field`.
+   2. /Users/msollecito/coding/workspace/pillar/modules/json/serialization/core/src/test/kotlin/sollecitom/libs/pillar/json/serialization/core/time/MonthAndYearJsonSerializationTests.kt:
+      `a year beyond the range of an Int is refused, not wrapped into range`; and
+      /Users/msollecito/coding/workspace/pillar/modules/json/serialization/correlation/core/src/test/kotlin/sollecitom/libs/pillar/json/serialization/correlation/core/toggles/ToggleValueNumberJsonSerializationTests.kt
+      (an integer toggle value beyond range or with a fraction).
+   3. /Users/msollecito/coding/workspace/element-service-example/content/modules/http-event-bridge/adapters/driving/http/serialization/json/src/test/kotlin/sollecitom/services/example/modules/http_event_bridge/adapters/driving/http/serialization/json/requirement/IndexJsonSerdeTests.kt:
+      `an index beyond the range of an Int is refused, not wrapped into range`,
+      `an index with a fraction is refused, not truncated` (the same pair sits in each of element’s three
+      `IndexJsonSerdeTests.kt`).
+   4. Before: `getIntOrNull`, `getLongOrNull` and `getIntArrayOrNull` parsed a number written as text, and the serdes
+      wrapped or truncated silently (commit messages). Now: refused by name.
+   5. New: swissknife `05681c95` (K5); pillar `f4e6ba4`; element `72a4cf6`, `df91540`.
+5. **Every refusal is an `application/problem+json` body**
+   1. /Users/msollecito/coding/workspace/swissknife/modules/web/api/utils/src/test/kotlin/sollecitom/libs/swissknife/web/api/utils/HttpFailureResponsesTests.kt:
+      `a failure is answered with its status, as problem JSON, with the body the serializer writes`,
+      `a failure body that isn't problem JSON is read for no code or effect`.
+   2. ErrorsEndpointHttpTestSpecification.kt (path in item 1): `attempting to perform the invocation with invalid access`,
+      `attempting to use an invalid content type`, `attempting to send malformed JSON in the request body`.
+   3. Before: refusals were `ApiError` JSON, plain text or empty bodies (http4k’s 415 had none). Now: an RFC 9457 problem
+      with a stable reason name.
+   4. Changed in `189df93`. Old assertions: `isApiErrorWithCode(code = ErrorCode.AuthenticatedAccessRequired)`;
+      `response.status == UNSUPPORTED_MEDIA_TYPE`; `response.status == BAD_REQUEST`. New assertions:
+      `isFailure(HttpFailure.Refused.authenticatedAccessRequired)`, `isFailure(HttpFailure.Refused.unsupportedMediaType)`,
+      and an `InvalidRequest` whose failures are all located in the body. `HttpFailureResponsesTests` is new
+      (`14a5980a`).
+6. **Jetty’s own error page is gone**
+   1. HttpApiTests.kt (path in item 1): `a fatal failure that gets past the filters is answered with the fixed server failure, …`,
+      `a request Jetty refuses itself is answered with its status alone, echoing nothing and naming no server`.
+   2. Before: Jetty’s page showed the failure’s class and message and Jetty’s version. Now: the fixed
+      `http.server-failed` body, or the status alone, with no `Server` header.
+   3. New (`6f58ed0c`, K5).
+7. **A fatal failure while serving halts the process**
+   1. /Users/msollecito/coding/workspace/swissknife/modules/web/api/utils/src/test/kotlin/sollecitom/libs/swissknife/web/api/utils/api/HttpApiFatalFailureTests.kt:
+      `a fatal failure in an endpoint halts, naming the request's method and path but not its query`,
+      `an exception in an endpoint doesn't halt`, `a fatal failure in a filter before routing halts`,
+      `a fatal failure while a response's body is copied halts`, `two fatal failures at once give one halt`.
+   2. /Users/msollecito/coding/workspace/swissknife/modules/web/api/utils/src/test/kotlin/sollecitom/libs/swissknife/web/api/utils/api/HealthHttpDrivingAdapterTests.kt:
+      `a fatal failure a readiness check's future carries halts, …`.
+   3. Before: Jetty caught every `Throwable` and kept serving while reporting ready. Now: the process’s halter halts
+      it, naming the method and path.
+   4. New (`6cd331e8`, K6; the health case in `b153c45f`).
+   5. Weak: the endpoint case asserts status 500 and the halt, not the body.
+8. **OpenAPI: Swagger 2 refused, and a response without `Content-Type` is a contract failure**
+   1. /Users/msollecito/coding/workspace/swissknife/modules/openapi/parser/src/test/kotlin/sollecitom/libs/swissknife/openapi/parser/OpenApiParserTest.kt:
+      `a Swagger 2 specification is refused, since only OpenAPI 3 is supported`. Before: converted and accepted (no test
+      either way). Now: `ParseException`. New (`1126be67`).
+   2. /Users/msollecito/coding/workspace/swissknife/modules/openapi/validation/http4k/validator/src/test/kotlin/sollecitom/libs/swissknife/openapi/validation/http4k/validator/Http4kResponseBodyOpenApiValidationTests.kt:
+      1. `are rejected as invalid when a body matching the schema of the accepted type is sent without a content type`:
+         changed in `78cf20cc`, which renamed it from `are confirmed valid when a body sent without a content type matches the schema of the accepted type`.
+         The old assertion was `hasNoErrors()`; it now asserts `containsOnly(MissingContentType)`.
+      2. `are rejected as invalid when a body sent without a content type does not match the schema of the accepted type`:
+         the old assertion was `containsOnly(Body.MissingRequiredField)`; it now adds `MissingContentType`.
+      3. `are rejected as invalid when a body sent without a content type is not valid JSON of the accepted type`: the old
+         assertion was `hasExactlyOneErrorWithKey(InvalidJson)`; it now adds `MissingContentType`.
+      4. Before: a body without `Content-Type` was checked against the accepted type and passed. Now: it’s reported as
+         `validation.response.contentType.missing` (K2).
+9. **IPv6 clients are accepted; ambiguous IPv4 forms stay refused**
+   1. /Users/msollecito/coding/workspace/swissknife/modules/core/domain/src/test/kotlin/sollecitom/libs/swissknife/core/domain/networking/IpAddressTests.kt:
+      `attempting to create an IP address from an IPv6 literal` (bracketed ones included),
+      `attempting to create an IP address from an IPv4 literal in an ambiguous form`.
+   2. /Users/msollecito/coding/workspace/pillar/modules/web/api/gateway/src/test/kotlin/GatewayInvocationContextFilterTests.kt:
+      `receiving a request from an IPv6 client, whose address Jetty writes in brackets`.
+   3. Before: a bracketed IPv6 literal made `Request.ipAddress` throw, so the gateway answered 400. Now: accepted.
+   4. New: swissknife `bde2150f`; pillar `0f99e7f`.
+10. **JWTs are judged on the caller’s clock**
+    1. /Users/msollecito/coding/workspace/swissknife/modules/jwt/jose4j/examples/src/test/kotlin/sollecitom/libs/swissknife/jwt/jose4j/examples/JwtExampleTests.kt:
+       `verifying a token at a time before it expires, though the system clock has passed its expiry`,
+       `verifying a token at a time after it expires, though the system clock has not reached its expiry`, and the
+       audience-specific variant.
+    2. /Users/msollecito/coding/workspace/pillar/modules/web/api/gateway/src/test/kotlin/GatewayTokenVerifierTests.kt:
+       `a cached signature does not authorise another domain audience or signing key`.
+    3. Before: jose4j judged expiry on the system clock, and the gateway’s own check refused a token expired at its
+       time. Now: jose4j judges on the time the caller passes (K3).
+    4. The three swissknife cases are new (`8c2f4997`); the file’s other refusal cases changed from
+       `readAndVerify(issuedJwt)` to `readAndVerify(issuedJwt, time = now())`. The pillar case changed in `9478dd0`: the
+       expired-at-caller’s-time assertion went from `assertThrows<IllegalArgumentException>` to
+       `assertThrows<InvalidJwtException>`.
+11. **User-Agent and request-nesting caps (K6, K11)**
+    1. /Users/msollecito/coding/workspace/swissknife/modules/web/client-info/analyzer/src/test/kotlin/sollecitom/libs/swissknife/web/client/info/analyzer/NestedUserAgentTests.kt:
+       `a user agent longer than the cap isn't analysed, so its client is unknown`,
+       `a user agent with more punctuation than the cap isn't analysed, …`.
+    2. /Users/msollecito/coding/workspace/swissknife/modules/web/client-info/analyzer/src/test/kotlin/sollecitom/libs/swissknife/web/client/info/analyzer/ConcurrentAnalysesTests.kt:
+       `an analysis finding no permit free within its wait returns an unknown client, and is counted`.
+    3. /Users/msollecito/coding/workspace/swissknife/modules/json/utils/src/test/kotlin/sollecitom/libs/swissknife/json/utils/JsonSchemaNestingTests.kt:
+       `attempting to validate an object nested deeper than validation allows` (and the array case).
+    4. /Users/msollecito/coding/workspace/swissknife/modules/json/utils/src/test/kotlin/sollecitom/libs/swissknife/json/utils/checker/BoundedSchemaNestingRuleTests.kt:
+       `a schema referring to itself is refused`, `a schema nesting values one level deeper than the maximum is refused`.
+       This one is a contract for whoever writes an API schema.
+    5. Before: every User-Agent was analysed, JSON of any depth was validated, and any schema was accepted. Now:
+       User-Agents over 256 characters or 48 punctuation characters, or arriving while every analysis permit is taken,
+       get an unknown client. JSON deeper than 32 is refused before validation, and schemas with `$ref` cycles or
+       nesting beyond the cap are refused.
+    6. New (files created in `6cd331e8`, `21f628c4`, `9032c427`).
+    7. Weak: `ConcurrentAnalysesTests`’ “ordinary traffic … gets its clients analysed” runs on this machine’s processor
+       count, and nothing tests a process’s first seconds, where K13 measured the client-info losses this gate causes.
+
+### Messaging: what producers, consumers and operators see
+
+12. **A value over the size limit is refused instead of chunked**
+    1. /Users/msollecito/coding/workspace/swissknife/modules/pulsar/messaging/adapter/src/test/kotlin/sollecitom/libs/swissknife/pulsar/messaging/adapter/PulsarProducerTests.kt:
+       `a value of exactly the message size limit is published`,
+       `a value one byte over the message size limit is refused as too large, not published`,
+       `a value under the client's limit but over the broker's is refused as too large, not published`,
+       `the limit applies before compression`, `a full memory limit fails the send at once rather than blocking it`,
+       `producing to a topic that doesn't exist is refused as a missing topic, not published`.
+    2. /Users/msollecito/coding/workspace/pillar/modules/messaging/pulsar/avro/src/test/kotlin/sollecitom/libs/pillar/messaging/pulsar/avro/PulsarFactoryDefaultsTests.kt:
+       `a producer made without a customizer doesn't chunk, so a value the broker can't take as one entry is refused`.
+    3. Before: the v4 producer chunked large values (`enableChunking(true)`), and failures were Pulsar’s own untyped
+       exceptions. Now: a value over the limit is refused before sending, as `Refused.TooLarge`; failures are typed,
+       with whether they may have been published.
+    4. New (the v4 adapter’s tests, `PulsarMessagingTests`, covered none of this).
+    5. Weak:
+       1. “not published” is read from the failure’s own `effect` field, never by reading the topic.
+       2. Pillar’s no-chunk case asserts only `attempt.isFailure`, not that the failure is `TooLarge`.
+13. **Only `topic://` topics exist**
+    1. /Users/msollecito/coding/workspace/swissknife/modules/messaging/domain/src/test/kotlin/sollecitom/libs/swissknife/messaging/domain/topic/TopicTests.kt:
+       `a protocol of Pulsar's earlier topics is refused`, `parsing a scalable topic`,
+       `no part of a topic's name may contain a sequence the message ID format reserves`.
+    2. Before: `persistent://` and `non-persistent://` parsed. Now: both refused, and a name can’t contain `-:TOPIC:` or
+       `-:ID:`.
+    3. Changed: `parsing a persistent topic with namespace`, `creating a non-persistent topic` and the other persistent
+       cases were removed. The refusal case is new in `aee3f65e`; the scalable cases in `b1b49d6d`; the reserved
+       sequences in `3c9bb9e4`.
+14. **An undecodable message is skipped instead of halting the service**
+    1. /Users/msollecito/coding/workspace/swissknife/modules/pulsar/messaging/adapter/src/test/kotlin/sollecitom/libs/swissknife/pulsar/messaging/adapter/PulsarStreamConsumerTests.kt:
+       `an undecodable message is skipped, and the next one is handed over`,
+       `a message whose writer schema was deleted is skipped (row 1)`,
+       `a message not acknowledged before a corrupt one is redelivered after a restart`,
+       `two messages received without acknowledging, then a corrupt one, are both redelivered after a restart`.
+    2. Before: a decode failure halted pillar’s processor, and the service crash-looped (the old processor tests in
+       item 15). Now: the consumer acknowledges and logs the message and hands over the next. A skip never acknowledges a
+       message handed over before it.
+    3. New (step 7, `aee3f65e`).
+    4. Weak: the first case asserts only the next value, not that the skip was acknowledged. The moved-segment case’s
+       `backlog == 0` check (item 17) is what covers the acknowledgement.
+15. **A message of an unknown or unsupported type retries in place instead of halting; a fatal failure halts**
+    1. /Users/msollecito/coding/workspace/pillar/modules/messaging/implementation/src/test/kotlin/sollecitom/libs/pillar/messaging/implementation/event/processing/MessagingEventProcessorTests.kt.
+    2. Changed:
+       1. `a message without an event type is retried in place without halting or acknowledging it` was
+          `a message without an event type halts the processor without acknowledging it`. The old test asserted the
+          halt’s failure `isInstanceOf<UndecodableMessageException>()`.
+       2. `a message with an unparseable event type is retried in place without halting or acknowledging it` was
+          `… halts the processor …`. The old test asserted `UndecodableMessageException::eventType == "not an event type"`.
+       3. `an unknown version of a handled event type is retried in place without halting or acknowledging it` was
+          `an unknown version of a handled event type is not acknowledged`. The old test asserted
+          `halted.await()` is `UndecodableMessageException`.
+       4. `a message of a handled type whose value can't be read yet is retried in place until it can` replaced
+          `an undecodable message of a handled type halts the processor without acknowledging it`.
+       5. `waiting for all messages to be acknowledged fails when one of them has no event type` was removed.
+    3. New: `a fatal failure out of a handler halts the processor with it instead of retrying`,
+       `a fatal failure reading a message's value halts the processor instead of retrying`,
+       `a fatal failure out of a handler while the processor is being stopped still halts it`.
+    4. Before: a missing, unreadable or unsupported type halted the processor, and a fatal failure from a handler was
+       retried for ever. Now: the first retries in place until a fix is deployed; the second halts (owner decision I,
+       J5).
+    5. Changed in `a6e55b4` and `fae889e` (Pulsar step 9), J5 cases in `4ad71fa` and `70f6e6f`.
+    6. Weak: the four “retried in place without halting or acknowledging it” cases assert not halted, not acknowledged
+       and the next message not processed. They don’t count retries, and they don’t show the message going through once
+       it becomes readable; only the value-readable-later case does.
+16. **A writer schema that can’t be fetched retries instead of halting**
+    1. /Users/msollecito/coding/workspace/swissknife/modules/pulsar/messaging/adapter/src/test/kotlin/sollecitom/libs/swissknife/pulsar/messaging/adapter/PulsarSchemaFetchRetryTests.kt:
+       `a message whose writer schema couldn't be fetched decodes once the broker is back`.
+    2. /Users/msollecito/coding/workspace/pillar/modules/messaging/pulsar/avro/src/test/kotlin/sollecitom/libs/pillar/messaging/pulsar/avro/PulsarEventProcessorDecodeRetryTests.kt:
+       `a broker paused during the first schema fetch delays the event until it's back, without halting the processor`,
+       and the dropped-connection case.
+    3. Before: halted, like every decode failure. Now: retried in place, and shown as retrying.
+    4. New (step 7; pillar step 9, `a6e55b4`).
+17. **Order holds when a segment changes owner**
+    1. PulsarStreamConsumerTests.kt (path in item 14):
+       `with more consumers than segments, one stopping with messages unacknowledged hands the segment over, and the next owner resumes at the first of them in order`,
+       `a split mid-stream drains the parent before its children, and each child comes in full order`,
+       `a skip as the last message of a segment that moves lets the release complete, and the new owner continues with nothing redelivered but the skip`.
+    2. Before: v4’s Failover switched at once, so two consumers could process the same messages concurrently (no test).
+       Now: v5 hands a segment over only once its old owner acknowledged what it was given, so order holds, at the cost
+       of a pause.
+    3. New.
+    4. Weak: there is no merge case for the ordered consumer, and no case forces a hand-over under load (parked, F2).
+18. **Consumers join readiness, and a missing topic stops the start-up after the modules start**
+    1. /Users/msollecito/coding/workspace/swissknife/modules/pulsar/messaging/adapter/src/test/kotlin/sollecitom/libs/swissknife/pulsar/messaging/adapter/consumer/ConsumerHealthTests.kt:
+       `a subscribe refused as busy for hours still never fails readiness`, `a stopped consumer isn't ready, as it consumes nothing any more`,
+       `the readiness wait ends once every topic's first subscribe attempt has an outcome`.
+    2. PulsarStreamConsumerTests.kt: `a consumer of a topic that doesn't exist fails its first readiness check after start, naming the topic`.
+    3. /Users/msollecito/coding/workspace/element-service-example/content/service/test/in-process/src/test/kotlin/sollecitom/services/example/service/test/in_process/InProcessServiceTests.kt:
+       `a service whose consumed topic doesn't exist refuses to start, naming the topic`.
+    4. Before: v4’s `start()` failed when a subscribe failed. Now: `start()` retries; readiness fails only for what no
+       retry fixes; services check their modules’ consumers after starting them.
+    5. New (swissknife step 7 and `2c533cc6`; element `de36fb7`).
+    6. Weak: the element case builds a `RecordingProcessHalter` and never checks it (parked).
+    7. Untested: “a failed start halts the process” lives in each starter’s `main`, and no test pins it. The services’
+       containerized tests run a started image, never a failed start.
+19. **Pillar’s factories default to swissknife’s customisations**
+    1. PulsarFactoryDefaultsTests.kt (path in item 12): `a consumer made without a customizer starts a new subscription from the earliest message`.
+    2. Before: Pulsar’s own defaults (a new subscription from the latest message, batching on, no compression). Now:
+       from the earliest message, no batching or chunking, ZLIB.
+    3. New (`513124d`).
+20. **Element reports only an unavailable Pulsar as a downstream outage**
+    1. /Users/msollecito/coding/workspace/element-service-example/content/modules/http-event-bridge/adapters/driven/email-notifier/src/test/kotlin/sollecitom/services/example/modules/http_event_bridge/adapters/driven/email_notifier/pulsar/PulsarCompliancePlanLifecycleNotifierTests.kt:
+       `Pulsar being unavailable is reported as a downstream outage`, `a refused message passes through unchanged`.
+    2. Before: every `PulsarClientException` became a `DownstreamServiceUnavailableException`. Now: only
+       `Problem.Unavailable` does; a refusal passes through as itself.
+    3. New (`8a38fdd`).
+
+### SQL and migrations: what callers and operators see
+
+21. **A read states its row cap, and more rows fail**
+    1. /Users/msollecito/coding/workspace/swissknife/modules/sql/postgres/access/src/test/kotlin/sollecitom/libs/swissknife/sql/postgres/access/SqlClientTests.kt:
+       `reading at most one row past the cap`, `writing more rows than the cap reads`.
+    2. Before: R2DBC reads had no cap, and some of element’s reads returned the first of several rows (element
+       `c837aa9` lists them). Now: `RowLimitExceeded`, having read at most one row past the cap.
+    3. New (`091ba21b`).
+    4. Untested at the service level: no element test pins “a second row fails” for its own repositories.
+22. **A cancelled caller stops the running statement**
+    1. /Users/msollecito/coding/workspace/swissknife/modules/sql/postgres/access/src/test/kotlin/sollecitom/libs/swissknife/sql/postgres/access/SqlCancellationTests.kt:
+       `cancelling long statements in a bounded read, a stream, an update and a batch`, `cancelling thousands of calls after random delays`.
+    2. Before: cancelling a coroutine didn’t stop its query (jdbc-spike.md). Now: the statement is cancelled on the
+       server, and no session or connection leaks.
+    3. New.
+23. **Connection URL options are classified, and refused by name**
+    1. /Users/msollecito/coding/workspace/swissknife/modules/sql/postgres/connection/src/test/kotlin/sollecitom/libs/swissknife/sql/postgres/connection/UrlOptionsTests.kt:
+       `attempting to connect with each refused option, and the host, port and database however spelt`,
+       `attempting to connect with a refused option after a '#'`, `attempting to connect with credentials in the URL's user information`.
+    2. Before: none of our code refused an option (a search of the old main sources finds no refusal). Now: each pgjdbc
+       option is honoured with a value check or refused by name at start-up.
+    3. New (`2ab86dde`, `a47541bd`).
+24. **Flyway migrations**
+    1. /Users/msollecito/coding/workspace/swissknife/modules/sql/postgres/migrator/flyway/src/test/kotlin/sollecitom/libs/swissknife/sql/postgres/migrator/flyway/PostgresFlywayMigratorTests.kt:
+       `applying a migration whose file name doesn't follow the naming convention`, `applying migrations from a location that doesn't exist`,
+       `applying a migration holding text that looks like a placeholder`, `two migrators applying the same migrations at once`,
+       `a migrator dying while it holds the lock`.
+    2. /Users/msollecito/coding/workspace/swissknife/modules/sql/migrator/flyway/src/test/kotlin/sollecitom/libs/swissknife/sql/migrator/flyway/FlywayDatabaseMigratorTests.kt:
+       `waiting for the migrations lock longer than the migrator's wait`, `cancelling a migrator waiting for the migrations lock`.
+    3. /Users/msollecito/coding/workspace/element-service-example/content/migrator/postgres/test/containerized/src/containerBasedServiceTest/kotlin/sollecitom/services/example/database/postgres/migrator/test/containerized/MigratorImageTests.kt:
+       `running the migrator again changes nothing` (asserts Flyway’s history holds exactly version 1),
+       `the migrator reads POSTGRES_CONNECTION_TIMEOUT as its connection timeout, …`.
+    4. Before: Liquibase changelogs, with our own advisory lock. Now: `V1__name.sql` files under Flyway’s lock. A
+       misnamed file or missing location fails the run, where Flyway alone would only warn; placeholders stay text;
+       the lock wait is bounded (5 minutes) and cancellable.
+    5. New. They replace `LiquibaseDatabaseMigratorTests` and `PostgresAdvisoryLockServiceTests` (deleted). The three
+       Liquibase cases (applying more than once, stopping without connecting, a created user reading and writing) carry
+       over as `applying migrations more than once`, `stopping a migrator that never ran` and
+       `using the schema as a user created to read and write data`, so those contracts are kept.
+
+### Configuration
+
+25. **YAML: colliding keys are refused, and empty documents hold no settings**
+    1. /Users/msollecito/coding/workspace/swissknife/modules/configuration/yaml/src/test/kotlin/sollecitom/libs/swissknife/configuration/yaml/YamlConfigurationTests.kt:
+       `attempting to read two keys that name the same setting`, `attempting to read one key written twice, once nested and once with dots`,
+       `an empty, a comment-only, a tilde and a null document hold no settings`,
+       `attempting to read YAML with a mapping value where none is allowed names its line and column`.
+       `a key given twice in one map is read as its later value, as before` pins a kept behaviour.
+    2. Before (from the K9 design): colliding keys were folded in `Hashtable` order, so the hash decided which won; an
+       empty or comment-only file threw Jackson’s `MismatchedInputException`; a `null` document threw a
+       `NullPointerException`. Now: `SetTwiceInSource` names the source and both keys; empty documents hold no
+       settings; parse failures name the line and column.
+    3. New (`acd8d25c`, `bf873776`); no YAML test existed before.
+
+### Results the failure-policy sweep changed (J)
+
+26. **A check that throws an `Error` fails only that check**
+    1. /Users/msollecito/coding/workspace/swissknife/modules/readiness/domain/src/test/kotlin/sollecitom/libs/swissknife/readiness/domain/ReadinessProbesTests.kt:
+       `a check that isn't implemented yet beside one that passes`, `a check that fails with an error`.
+    2. Before: the probes caught only `Exception`, so a `NotImplementedError` failed the whole readiness report. Now: that
+       one check fails and the others still report. An `OutOfMemoryError` still propagates.
+    3. New (`ca19802e`, J1).
+27. **`…OrNull` answers stop hiding real failures**
+    1. /Users/msollecito/coding/workspace/lattice/modules/framework/core/src/test/kotlin/sollecitom/lattice/core/PositionTests.kt:
+       `an implementation failing to measure the distance between related positions`.
+       Before: `distanceToOrNull` returned null on any failure. Now: an implementation’s own failure surfaces.
+       New (`96b7a5e`).
+    2. /Users/msollecito/coding/workspace/swissknife/modules/avro/schema/repository/domain/src/test/kotlin/sollecitom/libs/swissknife/avro/schema/repository/domain/LocalResourcesAvroSchemaRepositoryTests.kt:
+       `a schema on the classpath that can't be read is found, and reading it fails with its own error`.
+       Before: a schema that couldn’t be read was reported as absent. Now: it’s found, and reading it fails with its own
+       error. New (`5cf3ad6d`).
+28. **`…OrFailure` outcomes kept**
+    1. /Users/msollecito/coding/workspace/swissknife/modules/correlation/core/test/utils/src/test/kotlin/sollecitom/libs/swissknife/correlation/core/test/utils/access/OrFailureTests.kt:
+       `an authenticated access asked for as one`, `an unauthenticated access asked for as an authenticated one`, and three
+       more.
+    2. Before and now: the same `IllegalStateException` the `…OrThrow()` form throws. The only change is that a
+       cancellation or fatal failure can no longer come back as a `Result`.
+    3. New (`df52068f`). These pin that the contract did not change.
+
+### Builds and images: what users of gradle-plugins see
+
+29. **Builds refuse bypassing the failure policy, and a split BOM family**
+    1. /Users/msollecito/coding/workspace/gradle-plugins/components/base/src/test/kotlin/sollecitom/plugins/conventions/task/failure/policy/FailurePolicyConventionsTests.kt:
+       `code that catches everything fails the check, naming the file and line`, `a dropped result of the standard library fails the compile`.
+    2. /Users/msollecito/coding/workspace/gradle-plugins/components/base/src/test/kotlin/sollecitom/plugins/conventions/task/dependency/platform/PlatformAlignmentTests.kt:
+       `checking a family one of whose members another dependency moves to a higher version`.
+    3. /Users/msollecito/coding/workspace/gradle-plugins/components/base/src/test/kotlin/sollecitom/plugins/conventions/task/dependency/version/MinimumDependencyVersionTests.kt:
+       `the check fails when a strict version keeps a module below its minimum`, `the check fails when an enforced platform keeps a module below its minimum`.
+    4. Before: a broad catch, a dropped result and a split BOM family all built; with semver4j’s floors, a `strictly`
+       or enforced-platform version below a floor silently won (G1’s review). Now: each fails the build.
+    5. New (`52b5847`, `720aa1b`, `69252e7`).
+    6. Weak: an empty failure handler (`getOrElse {}`) still passes `verifyFailurePolicy` (parked).
+30. **Images: the whole runtime classpath, and native access**
+    1. /Users/msollecito/coding/workspace/gradle-plugins/components/base/src/test/kotlin/sollecitom/plugins/conventions/task/jib/JibDockerBuildConventionTests.kt:
+       `an image's classpath holds a runtime classpath file that isn't a jar, such as a nar`,
+       `building an image refuses a runtime classpath entry the image can't hold`,
+       `an image's JVM gets the main JVM arguments before the service's own flags`.
+    2. Before: Jib put only `.jar` files on the image’s classpath, and the image JVM ran without
+       `--enable-native-access`. Now: non-jar files go on the classpath, an unplaceable entry fails the build, and the
+       JVM gets native access first.
+    3. New (`149d439`, `165c886`, `9571e37`).
+    4. Weak: these assert the image’s file list and classpath, not that a class in the `.nar` loads. The services’
+       containerized tests, which publish from the image, prove that.
+
+### Internal, lower priority
+
+These pin mechanics with no contract change, behind the contracts above:
+
+1. /Users/msollecito/coding/workspace/swissknife/modules/pulsar/messaging/adapter/src/test/kotlin/sollecitom/libs/swissknife/pulsar/messaging/adapter/consumer/TopicAcknowledgementsTests.kt:
+   the acknowledgement vectors and held skips behind item 14.
+2. /Users/msollecito/coding/workspace/swissknife/modules/pulsar/messaging/adapter/src/test/kotlin/sollecitom/libs/swissknife/pulsar/messaging/adapter/decoding/PulsarDecodeFailureTests.kt,
+   /Users/msollecito/coding/workspace/swissknife/modules/pulsar/messaging/adapter/src/test/kotlin/sollecitom/libs/swissknife/pulsar/messaging/adapter/decoding/PulsarDecodingBrokerTests.kt
+   and the two `…DecodeFuzzingTests.kt` beside them: the skip-or-retry table behind item 14.
+3. /Users/msollecito/coding/workspace/swissknife/modules/pulsar/messaging/adapter/src/test/kotlin/sollecitom/libs/swissknife/pulsar/messaging/adapter/PulsarPartitionAssignmentAwareConsumerTests.kt
+   and /Users/msollecito/coding/workspace/swissknife/modules/pulsar/messaging/adapter/src/test/kotlin/sollecitom/libs/swissknife/pulsar/messaging/adapter/consumer/PartitionAssignmentsTests.kt:
+   the assignment-aware consumer, which no caller outside swissknife uses.
+4. /Users/msollecito/coding/workspace/swissknife/modules/pulsar/test/utils/src/main/kotlin/sollecitom/libs/swissknife/pulsar/test/utils/PulsarClientInternalsSpecification.kt:
+   that v5’s internals are still reachable.
+5. /Users/msollecito/coding/workspace/swissknife/modules/kotlin/failure-policy/src/test/kotlin/sollecitom/libs/swissknife/kotlin/failure/policy/SuspendRethrowingAfterTests.kt,
+   `FatalFailuresTests.kt` and `RethrowingAfterTests.kt` beside it. The last one’s “a cleanup that fails fatally” pins
+   the behaviour backlog-parked.md calls a defect.
+6. /Users/msollecito/coding/workspace/swissknife/modules/sql/postgres/access/src/test/kotlin/sollecitom/libs/swissknife/sql/postgres/access/SqlTransactionTests.kt:
+   transaction joining and streams. Two cases assert only `isFailure()` beside the rows left.
+7. /Users/msollecito/coding/workspace/swissknife/modules/core/domain/src/test/kotlin/sollecitom/libs/swissknife/core/domain/lifecycle/ProcessHalterTests.kt:
+   how the halt behind items 7 and 15 is forced.
+8. /Users/msollecito/coding/workspace/gradle-plugins/components/base/src/test/kotlin/sollecitom/plugins/conventions/AlignedVersionLinesTests.kt:
+   Netty modules resolving to one version.
 
 ## By change
 
