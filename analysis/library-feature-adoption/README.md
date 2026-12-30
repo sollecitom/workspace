@@ -98,8 +98,8 @@ How the work runs (lead's decision, 29 December 2026, after the machine overload
 6. **Running now:**
    1. Pulsar v5 (F): steps 5 and 6 approved by both reviewers once a small fix round is in (queued behind step 7; no build of its own); step 7 (client, producer, consumer on v5) building; then steps 8 to 11 and 13. Steps 6 to 9 land together.
    2. Pulsar steps 5–7 rebase onto the K-b landing and take swissknife 1.0.107 onwards.
-   4. J: J5 waits on pillar messaging (Pulsar step 7); J9 (the build check) and J10 wait on F's steps 6 to 9.
-   5. Waiting on the owner: K-a (concurrency bound and read deadline); the lead recommends dropping it.
+   3. J: J5 waits on pillar messaging (Pulsar step 7); J9 (the build check) and J10 wait on F's steps 6 to 9.
+   4. Waiting on the owner: K-a (concurrency bound and read deadline); the lead recommends dropping it.
 7. **How the work runs:** one heavy job at a time, started only while the one-minute load is below 25 (owner, 29 December 2026: build less, one build at a time, build once at the end of each batch); other agents share the machine.
 
 | Change | Contents | Repo | Status |
