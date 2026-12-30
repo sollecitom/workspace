@@ -177,3 +177,11 @@ Found by J10's reviewer; already on main before J10.
    libraries. The plan is kept in ../k5-data-class-sweep-plan.md.
 2. **K13 and K14, warming the User-Agent analyzer and a pool for its analyses.** They compensated for K11's analysis
    gate, which stays as landed. The revised K13 design is kept on workspace branch `k13-design`, unreviewed.
+
+## J9 follow-up: empty failure handlers
+
+1. **Problem.** J9's check refuses a dropped result, but not an empty handler such as `getOrElse {}` or
+   `onFailure {}`, which discards a failure just as silently.
+2. **What I'd do.** A rule in `verifyFailurePolicy` refusing an empty failure handler, with deliberate discards
+   written as `val _ = …` and a comment, as J10's fixes already are.
+3. **Why it can wait.** J10's trial found no empty handler left in any repository; the rule keeps new ones out.
