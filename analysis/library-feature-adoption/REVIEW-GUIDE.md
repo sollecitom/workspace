@@ -169,11 +169,12 @@ build logic that changes what the images hold, and licence policy.
        with an `Inflater` instead of `GZIPInputStream`.
     2. Why: it decodes bytes from outside the process.
 27. /Users/msollecito/coding/workspace/swissknife/modules/web/client-info/analyzer/src/main/kotlin/sollecitom/libs/swissknife/web/client/info/analyzer/YauaaClientInfoAnalyzer.kt
-    1. What: User-Agents capped (256 characters, 48 punctuation, nesting 8) and at most one analysis per two
-       processors at once (K11); the rest get an unknown client.
-    2. Why: the one change kept that is not strictly better: under concurrency, and in a process’s first seconds,
-       some requests now get an unknown client where before they got their client info (K13, which would have fixed
-       the warm-up part, was dropped).
+    1. What: User-Agents capped (256 characters, 48 punctuation, nesting 8) before Yauaa runs (K11); one beyond a
+       cap gets an unknown client. K11’s analysis gate (one analysis per two processors at once) was removed on the
+       owner’s decision of 30 December 2026, so every User-Agent within the caps is analysed inline, as before K11.
+    2. Why: under concurrency and in a process’s first seconds, the gate gave some requests an unknown client where
+       before they got their client info; the owner removed it (“Keep it unchecked … we can do this at gateway level
+       at some point”). A User-Agent beyond the caps still gets an unknown client.
 28. /Users/msollecito/coding/workspace/swissknife/modules/jwt/jose4j/processor/src/main/kotlin/sollecitom/libs/swissknife/jwt/jose4j/processor/JoseJwtProcessor.kt
     and /Users/msollecito/coding/workspace/pillar/modules/web/api/gateway/src/main/kotlin/sollecitom/libs/pillar/web/api/gateway/GatewayTokenVerifier.kt
     1. What: `readAndVerify` takes the time to judge expiry against, so the gateway verifies on its injected clock;
@@ -358,12 +359,12 @@ came of it.
     2. Check: each cap has an at-the-limit case and a one-over case.
 24. /Users/msollecito/coding/workspace/swissknife/modules/web/client-info/analyzer/src/test/kotlin/sollecitom/libs/swissknife/web/client/info/analyzer/ConcurrentAnalysesTests.kt
     and /Users/msollecito/coding/workspace/swissknife/modules/web/client-info/analyzer/src/test/kotlin/sollecitom/libs/swissknife/web/client/info/analyzer/NestedUserAgentTests.kt
-    1. Proves (K11’s gate): an analysis finding no permit within its wait gets an unknown client and is counted; an
-       interrupted wait keeps the interrupt; ordinary traffic of distinct real User-Agents gets analysed; nested and
-       over-long User-Agents are refused before Yauaa runs.
-    2. Check: “ordinary traffic gets analysed” is the guard on the gate’s cost; it runs on this machine’s processor
-       count, so it says nothing about a 1-processor pod. No test covers a process’s first seconds, where K13 measured
-       the losses.
+    1. Proves (K11’s caps): 50 distinct real User-Agents analysed all at once each get their client; nested,
+       over-long and over-punctuated User-Agents are refused before Yauaa runs, quickly and without overflowing a
+       512 KiB stack. K11’s analysis gate and its tests were removed on the owner’s decision of 30 December 2026.
+    2. Check: the concurrency test releases every analysis together on virtual threads and asserts none gets an
+       unknown client; it pins that a burst is analysed, not how many analyses run at once, which nothing bounds
+       (the owner’s choice).
 25. /Users/msollecito/coding/workspace/swissknife/modules/json/parsing/src/test/kotlin/sollecitom/libs/swissknife/json/parsing/JsonParsingTests.kt
     1. Proves: everything RFC 8259 refuses is refused, valid JSON parses, bytes that aren’t UTF-8 are refused, a
        refusal never repeats the text, a repeated name is refused, org.json’s stack overflow is thrown as itself, and
@@ -614,12 +615,14 @@ Commits are short hashes per repository, the main ones first; “and fixes” me
    3. K6: a fatal failure while serving halts the process through its one halter; JSON Schema validation refuses
       nesting deeper than 32, JWT claims deeper than 512.
    4. K11: schemas checked free of `$ref` cycles and within validation’s depth; a pattern may use one variable-width
-      quantifier; User-Agent analysis capped and gated.
+      quantifier; User-Agent analysis capped and gated (the gate since removed on the owner’s decision of
+      30 December 2026).
 2. **Why:** K6 halts on a `StackOverflowError`, so every recursive reader of request input had to be bounded first;
    K-b is api-and-sdk-design rule 14. Designs: [../backlog-k-design.md](../backlog-k-design.md),
    [../k6-fatal-errors-in-requests-design.md](../k6-fatal-errors-in-requests-design.md); CHANGES.md sections 12 to 14.
 3. **Changed:** every client sees a new error body format; a content type no lens accepts gets 415 with a body (it got
-   an empty one); K11’s gate gives some requests an unknown client (Review first, item 27).
+   an empty one); a User-Agent beyond K11’s caps gets an unknown client (Review first, item 27; K11’s analysis gate
+   was removed on the owner’s decision of 30 December 2026).
 4. **Commits:**
    1. swissknife: K-b `14a5980a`, `c2e0f00c`, `94a47fe8`; K5 `6f58ed0c`, `05681c95`, `cd299304`, `f9f28a03`,
       `7e095f74`; K6 `6cd331e8`, `9032c427`, `02bf88a1`, `b153c45f`, `1693ae67`, `fa5477f5`; K11 `cafb6800`,
@@ -722,8 +725,8 @@ The window the owner asked about opens with a separate pass, from modulith-examp
    [../api-records-design.md](../api-records-design.md).
 3. K5’s data-class sweep: dropped (the data-class rule belongs to another project); plan kept in
    [../k5-data-class-sweep-plan.md](../k5-data-class-sweep-plan.md).
-4. K13 and K14 (warming the User-Agent analyser, a pool for analyses): dropped; K11’s gate stays as landed; the K13
-   design is on workspace branch `k13-design`.
+4. K13 and K14 (warming the User-Agent analyser, a pool for analyses): dropped; K11’s gate was later removed on
+   the owner’s decision of 30 December 2026; the K13 design is on workspace branch `k13-design`.
 5. OpenTelemetry: kept as it is (owner, 28 December 2026).
 6. Gradle 10: not adopted (change E).
 7. facts: G1 stays on its branch `library-adoption-g1`; facts is unwired from the workspace flows and its `main` has

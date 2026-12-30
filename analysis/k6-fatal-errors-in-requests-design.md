@@ -546,6 +546,8 @@ target was an estimate, which the data overrules.
 
 ### The User-Agent analysis gate (lead's decision, K11)
 
+Removed on the owner's decision of 30 December 2026 (“Keep it unchecked … we can do this at gateway level at some point. Remove the limit”): every User-Agent within the caps above is analysed inline, as before K11; the caps stay.
+
 The gate allows one analysis per two available processors, at least one, and a request waits up to 5 ms for a permit
 before its client is unknown. The two reviewers weighed the alternatives (the losses without a wait are estimates, arrival rate times the 0.2 ms median parse on one permit; the flood's rate is from parse times measured within the caps):
 

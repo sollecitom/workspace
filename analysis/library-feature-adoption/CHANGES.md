@@ -782,7 +782,8 @@ K6 halts on a `StackOverflowError`, so every reader that recurses over request i
 3. **K11 (1.0.109, pillar 1.0.73):** schemas are checked free of `$ref` cycles and within validation’s depth (32 value
    levels, 64 steps, 10,000 paths, 16 paths to the same values); a schema pattern may use one variable-width quantifier,
    so matching stays linear; User-Agent analysis is capped at 256 characters and 48 punctuation characters, and at most
-   one analysis per two processors runs at once, the rest getting an unknown client.
+   one analysis per two processors runs at once, the rest getting an unknown client. The analysis gate was removed
+   on the owner’s decision of 30 December 2026; the caps stay.
 
 Designs: [../k6-fatal-errors-in-requests-design.md](../k6-fatal-errors-in-requests-design.md) (precondition and
 appendix A); K5’s items are in the plan’s K5 row.
