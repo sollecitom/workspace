@@ -1,6 +1,6 @@
 # Review guide: what changed since 27 December 2026, and where to look
 
-> Written 30 December 2026, 16:58 UTC, for the owner, from `main` of every repository in
+> Written 30 December 2026, 16:58 UTC, and brought up to batch K at 23:15 UTC, for the owner, from `main` of every repository in
 > /Users/msollecito/coding/workspace, the plan ([README.md](README.md)) and the change list ([CHANGES.md](CHANGES.md)).
 > Where the plan and the code disagree, this guide follows the code and says so. CHANGES.md has the code examples
 > (before and after); this guide doesn’t repeat them and links to its sections instead.
@@ -12,10 +12,14 @@ CycloneDX Gradle plugin, with Bouncy Castle kept. Around them, the code moved on
 (strict JSON at trust boundaries, one request-body limit, the time zone from the caller, the OpenAPI validator’s own
 3.1 checks, JDK 25 images), every broad catch moved onto one failure policy with a build check that keeps it so
 (J1–J10), and a set of security and robustness fixes landed (typed `problem+json` refusals, a halt on fatal failures
-while serving, caps on recursive readers, YAML in its own module, a JWT clock, a seven-day release age). Final
-versions: gradle-plugins 1.0.72, swissknife 1.0.112, pillar 1.0.75, acme-schema-catalogue 1.0.23 and lattice 1.0.46;
-modulith-example, element-service-example and examples build on swissknife 1.0.112 and pillar 1.0.75; lattice and
-tools stay on swissknife 1.0.105 (nothing after it touches them) and use gradle-plugins 1.0.72.
+while serving, caps on recursive readers, YAML in its own module, a JWT clock, a seven-day release age). The owner’s
+review round then landed batch K: schema validation’s nesting depth became a parameter (32 by default), and pillar’s
+consumer factories start a new subscription from the latest message again (section 17). Final versions:
+gradle-plugins 1.0.72, swissknife 1.0.113, pillar 1.0.76, acme-schema-catalogue 1.0.23 and lattice 1.0.46;
+modulith-example, element-service-example and examples build on swissknife 1.0.113 and pillar 1.0.76; lattice and
+tools stay on swissknife 1.0.105 (nothing after it touches them) and use gradle-plugins 1.0.72. Two more changes from
+the review round sit on branches and land with the next release: the User-Agent analysis gate’s removal (swissknife
+`remove-ua-gate`) and sharper processor retry tests (pillar `processor-retry-tests`).
 
 ## Review first
 
@@ -62,11 +66,17 @@ build logic that changes what the images hold, and licence policy.
    2. Why: a value above the limit (5 MiB by default) is now refused where v4 chunked it, and element’s notifier now
       reports only an unavailable Pulsar as a downstream outage.
 8. /Users/msollecito/coding/workspace/pillar/modules/messaging/pulsar/avro/src/main/kotlin/sollecitom/libs/pillar/messaging/pulsar/avro/AvroPulsarClientUtils.kt
-   and /Users/msollecito/coding/workspace/pillar/modules/messaging/pulsar/json/src/main/kotlin/sollecitom/libs/pillar/messaging/pulsar/json/JsonPulsarClientUtils.kt
-   1. What: pillar’s factories, called without a customiser, now apply swissknife’s customisations instead of
-      Pulsar’s own (pillar `513124d`).
-   2. Why: a behaviour change for any caller relying on the old default: a new subscription now starts from the
-      earliest message, not the latest, and producers stop batching and compress with ZLIB.
+   and /Users/msollecito/coding/workspace/pillar/modules/messaging/pulsar/json/src/main/kotlin/sollecitom/libs/pillar/messaging/pulsar/json/JsonPulsarClientUtils.kt,
+   with /Users/msollecito/coding/workspace/pillar/modules/messaging/pulsar/conventions/src/main/kotlin/sollecitom/libs/pillar/messaging/pulsar/conventions/EventConsumerCustomization.kt
+   1. What: pillar’s factories, called without a customiser, apply swissknife’s producer customisations instead of
+      Pulsar’s own (pillar `513124d`), and `eventConsumerCustomization()` to consumers: swissknife’s consumer
+      customisations with a new subscription starting from the latest message (batch K, `7f200cb`). `513124d` had
+      also moved consumers onto swissknife’s earliest start, which the owner hadn’t asked for; batch K set the latest
+      start back, now explicitly, as the owner asked.
+   2. Why: a behaviour change for any caller relying on the old default: producers stop batching and compress with
+      ZLIB (owner approved). A new subscription starts from the latest message as it did before the migration, but
+      swissknife’s `defaultConsumerCustomization()` still starts from the earliest, and both services pass it
+      themselves, so their consumers start from the earliest message (an open question for the owner).
 9. /Users/msollecito/coding/workspace/swissknife/modules/kotlin/failure-policy/src/main/kotlin/sollecitom/libs/swissknife/kotlin/failure/policy/CatchingFailures.kt,
    /Users/msollecito/coding/workspace/swissknife/modules/kotlin/failure-policy/src/main/kotlin/sollecitom/libs/swissknife/kotlin/failure/policy/FatalFailures.kt,
    /Users/msollecito/coding/workspace/swissknife/modules/kotlin/failure-policy/src/main/kotlin/sollecitom/libs/swissknife/kotlin/failure/policy/RethrowingAfter.kt
@@ -170,11 +180,13 @@ build logic that changes what the images hold, and licence policy.
     2. Why: it decodes bytes from outside the process.
 27. /Users/msollecito/coding/workspace/swissknife/modules/web/client-info/analyzer/src/main/kotlin/sollecitom/libs/swissknife/web/client/info/analyzer/YauaaClientInfoAnalyzer.kt
     1. What: User-Agents capped (256 characters, 48 punctuation, nesting 8) before Yauaa runs (K11); one beyond a
-       cap gets an unknown client. K11’s analysis gate (one analysis per two processors at once) was removed on the
-       owner’s decision of 30 December 2026, so every User-Agent within the caps is analysed inline, as before K11.
-    2. Why: under concurrency and in a process’s first seconds, the gate gave some requests an unknown client where
-       before they got their client info; the owner removed it (“Keep it unchecked … we can do this at gateway level
-       at some point”). A User-Agent beyond the caps still gets an unknown client.
+       cap gets an unknown client. K11’s analysis gate (one analysis per two processors at once, a 5 ms wait for
+       one) is still on `main`; its removal, the owner’s decision of 30 December 2026, is on swissknife branch
+       `remove-ua-gate` and lands with the next release, after which every User-Agent within the caps is analysed
+       inline, as before K11.
+    2. Why: under concurrency and in a process’s first seconds, the gate gives some requests an unknown client where
+       before they got their client info; the owner decided to remove it (“Keep it unchecked … we can do this at
+       gateway level at some point”). A User-Agent beyond the caps will still get an unknown client.
 28. /Users/msollecito/coding/workspace/swissknife/modules/jwt/jose4j/processor/src/main/kotlin/sollecitom/libs/swissknife/jwt/jose4j/processor/JoseJwtProcessor.kt
     and /Users/msollecito/coding/workspace/pillar/modules/web/api/gateway/src/main/kotlin/sollecitom/libs/pillar/web/api/gateway/GatewayTokenVerifier.kt
     1. What: `readAndVerify` takes the time to judge expiry against, so the gateway verifies on its injected clock;
@@ -186,6 +198,20 @@ build logic that changes what the images hold, and licence policy.
        as `Unrecognised`.
     2. Why: it changes what every client sees on every refusal; the catalogue’s schemas
        (/Users/msollecito/coding/workspace/acme-schema-catalogue) and both services’ `api.yaml` follow it.
+30. /Users/msollecito/coding/workspace/swissknife/modules/json/utils/src/main/kotlin/sollecitom/libs/swissknife/json/utils/JsonSchema.kt,
+    /Users/msollecito/coding/workspace/swissknife/modules/json/utils/src/main/kotlin/sollecitom/libs/swissknife/json/utils/checker/rules/BoundedSchemaNestingRule.kt
+    and /Users/msollecito/coding/workspace/swissknife/modules/http4k/utils/src/main/kotlin/sollecitom/libs/swissknife/http4k/utils/lens/BodyLensExtensions.kt
+    1. What: batch K. Validation’s nesting depth is a parameter, `maxNestingDepth`, on `JsonSchema.validate`, the
+       body lens’s `map`, `ExamplesSchemaComplianceRule` and the `compliesWith` assertions, defaulting to
+       `DEFAULT_MAX_VALIDATED_NESTING_DEPTH` (32; it was the fixed `MAX_VALIDATED_NESTING_DEPTH`).
+       `BoundedSchemaNestingRule` went from an object to a data class taking the same depth (default 32), its
+       `MAXIMUM_NESTING_DEPTH` gone and `TooDeep` naming the depth it was checked against (swissknife `5b9b697e`,
+       1.0.113). The batch’s other planned swissknife item didn’t change: consumers still require the client’s
+       message size limit (`requiredMessageSizeLimit()`).
+    2. Why: a published API change (callers write `BoundedSchemaNestingRule()` and the constant’s new name), and a
+       raised depth costs stack on the threads that validate: the KDoc leaves it to the caller to give them the stack
+       (`-Xss`), and a stack overflow while reading a request halts the process (K6). Nothing in pillar or the
+       services raises it; pillar’s rule set builds the rule at the default.
 
 ## Tests to review
 
@@ -282,14 +308,30 @@ each and its cost.
        /Users/msollecito/coding/workspace/swissknife/modules/json/utils/src/test/kotlin/sollecitom/libs/swissknife/json/utils/checker/BoundedSchemaNestingRuleTests.kt:
        `a schema referring to itself is refused`.
     3. Before: every User-Agent was analysed and JSON of any depth validated. Now: over-long or deeply nested
-       User-Agents get an unknown client, and JSON deeper than 32 is refused before validation.
+       User-Agents get an unknown client, and JSON deeper than validation’s depth (32 unless the caller sets
+       another, entry 12) is refused before validation.
     4. The concurrency gate’s tests
        (/Users/msollecito/coding/workspace/swissknife/modules/web/client-info/analyzer/src/test/kotlin/sollecitom/libs/swissknife/web/client/info/analyzer/ConcurrentAnalysesTests.kt):
-       moot, since the gate is being removed (backlog-weak-tests.md, entry 20).
+       moot, since the gate is being removed (swissknife branch `remove-ua-gate`, which rewrites them and lands with
+       the next release; backlog-weak-tests.md, entry 20).
+12. **Validation’s nesting depth is the caller’s to set, 32 by default.** New (batch K).
+    [Diffs](REVIEW-GUIDE-TEST-DIFFS.md#t12).
+    1. JsonSchemaNestingTests.kt (path in item 11): `validating an object nested as deeply as a raised depth allows`,
+       `attempting to validate an object nested deeper than a raised depth allows`, and the two lowered-depth array cases.
+    2. BoundedSchemaNestingRuleTests.kt (path in item 11): `checking a schema nesting values as deep as a raised depth`,
+       `checking a schema nesting values one level deeper than a raised depth`, `checking a schema nesting values one level deeper than a lowered depth`.
+    3. /Users/msollecito/coding/workspace/swissknife/modules/http4k/utils/src/test/kotlin/sollecitom/libs/swissknife/http4k/utils/BodyLensExtensionsTests.kt:
+       `reading a body nested as deeply as a configured depth`, `attempting to read a body nested deeper than a configured depth`.
+    4. Before: 32 for every caller (`MAX_VALIDATED_NESTING_DEPTH`), and the schema rule an object checking against it.
+       Now: `maxNestingDepth` on validation, the body lens and the schema rule, defaulting to
+       `DEFAULT_MAX_VALIDATED_NESTING_DEPTH` (32); the existing cases moved onto the default’s name.
+    5. Not checked: the raised-depth cases run on the test thread’s stack, not on the smallest stack a service runs
+       with as the default-depth cases do, so no test shows a raised depth fits a request thread; the KDoc leaves that
+       to the caller.
 
 ### Messaging: what producers, consumers and operators see
 
-12. **A value over the size limit is refused instead of chunked.** New. [Diffs](REVIEW-GUIDE-TEST-DIFFS.md#t12).
+13. **A value over the size limit is refused instead of chunked.** New. [Diffs](REVIEW-GUIDE-TEST-DIFFS.md#t13).
     1. /Users/msollecito/coding/workspace/swissknife/modules/pulsar/messaging/adapter/src/test/kotlin/sollecitom/libs/swissknife/pulsar/messaging/adapter/PulsarProducerTests.kt:
        `a value one byte over the message size limit is refused as too large, not published`, `the limit applies before compression`,
        `producing to a topic that doesn't exist is refused as a missing topic, not published`.
@@ -297,68 +339,76 @@ each and its cost.
        `a producer made without a customizer doesn't chunk, so a value the broker can't take as one entry is refused`.
     3. Before: chunked, with untyped failures. Now: refused before sending as `Refused.TooLarge`, with typed failures.
     4. Weak: backlog-weak-tests.md, entries 8 and 9.
-13. **Only `topic://` topics exist.** New, with the `persistent://` cases removed. [Diffs](REVIEW-GUIDE-TEST-DIFFS.md#t13).
+14. **Only `topic://` topics exist.** New, with the `persistent://` cases removed. [Diffs](REVIEW-GUIDE-TEST-DIFFS.md#t14).
     1. /Users/msollecito/coding/workspace/swissknife/modules/messaging/domain/src/test/kotlin/sollecitom/libs/swissknife/messaging/domain/topic/TopicTests.kt:
        `a protocol of Pulsar's earlier topics is refused`, `no part of a topic's name may contain a sequence the message ID format reserves`.
     2. Before: `persistent://` and `non-persistent://` parsed. Now: refused.
-14. **An undecodable message is skipped instead of halting the service.** New. [Diffs](REVIEW-GUIDE-TEST-DIFFS.md#t14).
+15. **An undecodable message is skipped instead of halting the service.** New. [Diffs](REVIEW-GUIDE-TEST-DIFFS.md#t15).
     1. /Users/msollecito/coding/workspace/swissknife/modules/pulsar/messaging/adapter/src/test/kotlin/sollecitom/libs/swissknife/pulsar/messaging/adapter/PulsarStreamConsumerTests.kt:
        `an undecodable message is skipped, and the next one is handed over`, `a message whose writer schema was deleted is skipped (row 1)`,
        `a message not acknowledged before a corrupt one is redelivered after a restart`.
     2. Before: the processor halted and the service crash-looped. Now: skipped, acknowledged and logged.
     3. Weak: backlog-weak-tests.md, entry 10.
-15. **An unknown or unsupported type retries in place; a fatal failure halts.** Changed and new.
-    [Diffs](REVIEW-GUIDE-TEST-DIFFS.md#t15).
+16. **An unknown or unsupported type retries in place; a fatal failure halts.** Changed and new.
+    [Diffs](REVIEW-GUIDE-TEST-DIFFS.md#t16).
     1. /Users/msollecito/coding/workspace/pillar/modules/messaging/implementation/src/test/kotlin/sollecitom/libs/pillar/messaging/implementation/event/processing/MessagingEventProcessorTests.kt:
        the four “… is retried in place without halting or acknowledging it” cases (each was “… halts the processor …”),
        `a message of a handled type whose value can't be read yet is retried in place until it can`, and
        `a fatal failure out of a handler halts the processor with it instead of retrying`.
     2. Before: a missing or unsupported type halted, and a fatal handler failure retried for ever. Now: the reverse.
-    3. Weak: backlog-weak-tests.md, entry 1 (in progress) and entry 15.
-16. **A writer schema that can’t be fetched retries instead of halting.** New. [Diffs](REVIEW-GUIDE-TEST-DIFFS.md#t16).
+    3. Weak: backlog-weak-tests.md, entry 1 (in progress: pillar branch `processor-retry-tests` asserts the source’s
+       reports and lands with the next release) and entry 15.
+17. **A writer schema that can’t be fetched retries instead of halting.** New. [Diffs](REVIEW-GUIDE-TEST-DIFFS.md#t17).
     1. /Users/msollecito/coding/workspace/swissknife/modules/pulsar/messaging/adapter/src/test/kotlin/sollecitom/libs/swissknife/pulsar/messaging/adapter/PulsarSchemaFetchRetryTests.kt:
        `a message whose writer schema couldn't be fetched decodes once the broker is back`.
     2. /Users/msollecito/coding/workspace/pillar/modules/messaging/pulsar/avro/src/test/kotlin/sollecitom/libs/pillar/messaging/pulsar/avro/PulsarEventProcessorDecodeRetryTests.kt:
        `a broker paused during the first schema fetch delays the event until it's back, without halting the processor`.
     3. Before: halted. Now: retried in place, shown as retrying.
-17. **Order holds when a segment changes owner.** New. [Diffs](REVIEW-GUIDE-TEST-DIFFS.md#t17).
-    1. PulsarStreamConsumerTests.kt (path in item 14):
+18. **Order holds when a segment changes owner.** New. [Diffs](REVIEW-GUIDE-TEST-DIFFS.md#t18).
+    1. PulsarStreamConsumerTests.kt (path in item 15):
        `with more consumers than segments, one stopping with messages unacknowledged hands the segment over, and the next owner resumes at the first of them in order`,
        `a split mid-stream drains the parent before its children, and each child comes in full order`.
     2. Before: v4’s Failover switched at once. Now: in order, after a pause.
     3. Weak: backlog-weak-tests.md, entries 3, 4, 14 and 17.
-18. **Consumers join readiness, checked after the modules start.** New. [Diffs](REVIEW-GUIDE-TEST-DIFFS.md#t18).
+19. **Consumers join readiness, checked after the modules start.** New. [Diffs](REVIEW-GUIDE-TEST-DIFFS.md#t19).
     1. /Users/msollecito/coding/workspace/swissknife/modules/pulsar/messaging/adapter/src/test/kotlin/sollecitom/libs/swissknife/pulsar/messaging/adapter/consumer/ConsumerHealthTests.kt:
        `a subscribe refused as busy for hours still never fails readiness`, `a stopped consumer isn't ready, as it consumes nothing any more`.
     2. /Users/msollecito/coding/workspace/element-service-example/content/service/test/in-process/src/test/kotlin/sollecitom/services/example/service/test/in_process/InProcessServiceTests.kt:
        `a service whose consumed topic doesn't exist refuses to start, naming the topic`.
     3. Before: v4’s `start()` failed on a failed subscribe. Now: readiness fails only for what no retry fixes.
     4. Weak: backlog-weak-tests.md, entry 13; the halt on a failed start is untested (entry 2).
-19. **Pillar’s factories default to swissknife’s customisations.** New. [Diffs](REVIEW-GUIDE-TEST-DIFFS.md#t19).
-    1. PulsarFactoryDefaultsTests.kt (path in item 12): `a consumer made without a customizer starts a new subscription from the earliest message`.
-    2. Before: Pulsar’s defaults (latest message, batching on). Now: earliest message, no batching or chunking, ZLIB.
-20. **Element reports only an unavailable Pulsar as a downstream outage.** New. [Diffs](REVIEW-GUIDE-TEST-DIFFS.md#t20).
+20. **Pillar’s consumer factories start a new subscription from the latest message; its producers take swissknife’s
+    defaults.** New, then changed by batch K. [Diffs](REVIEW-GUIDE-TEST-DIFFS.md#t20).
+    1. PulsarFactoryDefaultsTests.kt (path in item 13): `subscribing with a consumer made without a customizer, between two messages`
+       (was `a consumer made without a customizer starts a new subscription from the earliest message`).
+    2. Before this work: Pulsar’s defaults (latest message, batching on). After `513124d`: swissknife’s (earliest
+       message, no batching or chunking, ZLIB). Now: the latest message, set by `eventConsumerCustomization()`;
+       producers keep swissknife’s defaults.
+    3. Only the Avro factory is tested; the JSON factory’s default is the same one-line change and no test pins it.
+       No test pins the producers’ batching off or ZLIB either (entry 13 pins no chunking). Both services pass
+       swissknife’s `defaultConsumerCustomization()` themselves, so their consumers start from the earliest message.
+21. **Element reports only an unavailable Pulsar as a downstream outage.** New. [Diffs](REVIEW-GUIDE-TEST-DIFFS.md#t21).
     1. /Users/msollecito/coding/workspace/element-service-example/content/modules/http-event-bridge/adapters/driven/email-notifier/src/test/kotlin/sollecitom/services/example/modules/http_event_bridge/adapters/driven/email_notifier/pulsar/PulsarCompliancePlanLifecycleNotifierTests.kt:
        `Pulsar being unavailable is reported as a downstream outage`, `a refused message passes through unchanged`.
     2. Before: every Pulsar failure was an outage. Now: only an unavailable Pulsar.
 
 ### SQL and migrations: what callers and operators see
 
-21. **A read states its row cap, and more rows fail.** New. [Diffs](REVIEW-GUIDE-TEST-DIFFS.md#t21).
+22. **A read states its row cap, and more rows fail.** New. [Diffs](REVIEW-GUIDE-TEST-DIFFS.md#t22).
     1. /Users/msollecito/coding/workspace/swissknife/modules/sql/postgres/access/src/test/kotlin/sollecitom/libs/swissknife/sql/postgres/access/SqlClientTests.kt:
        `reading at most one row past the cap`, `writing more rows than the cap reads`.
     2. Before: no cap, and some reads returned the first of several rows. Now: `RowLimitExceeded`.
     3. Untested in element: backlog-weak-tests.md, entry 7.
-22. **A cancelled caller stops the running statement.** New. [Diffs](REVIEW-GUIDE-TEST-DIFFS.md#t22).
+23. **A cancelled caller stops the running statement.** New. [Diffs](REVIEW-GUIDE-TEST-DIFFS.md#t23).
     1. /Users/msollecito/coding/workspace/swissknife/modules/sql/postgres/access/src/test/kotlin/sollecitom/libs/swissknife/sql/postgres/access/SqlCancellationTests.kt:
        `cancelling long statements in a bounded read, a stream, an update and a batch`, `cancelling thousands of calls after random delays`.
     2. Before: the query ran on. Now: cancelled on the server, with no leaked session.
-23. **Connection URL options are classified, and refused by name.** New. [Diffs](REVIEW-GUIDE-TEST-DIFFS.md#t23).
+24. **Connection URL options are classified, and refused by name.** New. [Diffs](REVIEW-GUIDE-TEST-DIFFS.md#t24).
     1. /Users/msollecito/coding/workspace/swissknife/modules/sql/postgres/connection/src/test/kotlin/sollecitom/libs/swissknife/sql/postgres/connection/UrlOptionsTests.kt:
        `attempting to connect with each refused option, and the host, port and database however spelt`,
        `attempting to connect with a refused option after a '#'`, `attempting to connect with credentials in the URL's user information`.
     2. Before: none of our code refused an option. Now: each is honoured with a check or refused by name at start-up.
-24. **Flyway migrations.** New, replacing the Liquibase tests. [Diffs](REVIEW-GUIDE-TEST-DIFFS.md#t24).
+25. **Flyway migrations.** New, replacing the Liquibase tests. [Diffs](REVIEW-GUIDE-TEST-DIFFS.md#t25).
     1. /Users/msollecito/coding/workspace/swissknife/modules/sql/postgres/migrator/flyway/src/test/kotlin/sollecitom/libs/swissknife/sql/postgres/migrator/flyway/PostgresFlywayMigratorTests.kt:
        `applying a migration whose file name doesn't follow the naming convention`, `applying a migration holding text that looks like a placeholder`,
        `two migrators applying the same migrations at once`, `a migrator dying while it holds the lock`.
@@ -369,7 +419,7 @@ each and its cost.
 
 ### Configuration
 
-25. **YAML: colliding keys refused, empty documents hold no settings.** New. [Diffs](REVIEW-GUIDE-TEST-DIFFS.md#t25).
+26. **YAML: colliding keys refused, empty documents hold no settings.** New. [Diffs](REVIEW-GUIDE-TEST-DIFFS.md#t26).
     1. /Users/msollecito/coding/workspace/swissknife/modules/configuration/yaml/src/test/kotlin/sollecitom/libs/swissknife/configuration/yaml/YamlConfigurationTests.kt:
        `attempting to read two keys that name the same setting`, `attempting to read one key written twice, once nested and once with dots`,
        `an empty, a comment-only, a tilde and a null document hold no settings`.
@@ -377,25 +427,25 @@ each and its cost.
 
 ### Results the failure-policy sweep changed (J)
 
-26. **A check that throws an `Error` fails only that check.** New. [Diffs](REVIEW-GUIDE-TEST-DIFFS.md#t26).
+27. **A check that throws an `Error` fails only that check.** New. [Diffs](REVIEW-GUIDE-TEST-DIFFS.md#t27).
     1. /Users/msollecito/coding/workspace/swissknife/modules/readiness/domain/src/test/kotlin/sollecitom/libs/swissknife/readiness/domain/ReadinessProbesTests.kt:
        `a check that isn't implemented yet beside one that passes`, `a check that fails with an error`.
     2. Before: a `NotImplementedError` failed the whole report. Now: only its own check.
-27. **`…OrNull` answers stop hiding real failures.** New. [Diffs](REVIEW-GUIDE-TEST-DIFFS.md#t27).
+28. **`…OrNull` answers stop hiding real failures.** New. [Diffs](REVIEW-GUIDE-TEST-DIFFS.md#t28).
     1. /Users/msollecito/coding/workspace/lattice/modules/framework/core/src/test/kotlin/sollecitom/lattice/core/PositionTests.kt:
        `an implementation failing to measure the distance between related positions`.
     2. /Users/msollecito/coding/workspace/swissknife/modules/avro/schema/repository/domain/src/test/kotlin/sollecitom/libs/swissknife/avro/schema/repository/domain/LocalResourcesAvroSchemaRepositoryTests.kt:
        `a schema on the classpath that can't be read is found, and reading it fails with its own error`.
     3. Before: null on any failure. Now: the failure surfaces.
-28. **`…OrFailure` outcomes kept.** New. [Diffs](REVIEW-GUIDE-TEST-DIFFS.md#t28).
+29. **`…OrFailure` outcomes kept.** New. [Diffs](REVIEW-GUIDE-TEST-DIFFS.md#t29).
     1. /Users/msollecito/coding/workspace/swissknife/modules/correlation/core/test/utils/src/test/kotlin/sollecitom/libs/swissknife/correlation/core/test/utils/access/OrFailureTests.kt:
        the five cases.
     2. Before and now: the same `IllegalStateException`; these pin that the contract did not change.
 
 ### Builds and images: what users of gradle-plugins see
 
-29. **Builds refuse bypassing the failure policy, a floor kept below its minimum, and a split BOM family.** New.
-    [Diffs](REVIEW-GUIDE-TEST-DIFFS.md#t29).
+30. **Builds refuse bypassing the failure policy, a floor kept below its minimum, and a split BOM family.** New.
+    [Diffs](REVIEW-GUIDE-TEST-DIFFS.md#t30).
     1. /Users/msollecito/coding/workspace/gradle-plugins/components/base/src/test/kotlin/sollecitom/plugins/conventions/task/failure/policy/FailurePolicyConventionsTests.kt:
        `code that catches everything fails the check, naming the file and line`, `a dropped result of the standard library fails the compile`.
     2. /Users/msollecito/coding/workspace/gradle-plugins/components/base/src/test/kotlin/sollecitom/plugins/conventions/task/dependency/version/MinimumDependencyVersionTests.kt:
@@ -404,7 +454,7 @@ each and its cost.
        `checking a family one of whose members another dependency moves to a higher version`.
     4. Before: each built. Now: each fails the build.
     5. Weak: backlog-weak-tests.md, entry 5.
-30. **Images: the whole runtime classpath, and native access.** New. [Diffs](REVIEW-GUIDE-TEST-DIFFS.md#t30).
+31. **Images: the whole runtime classpath, and native access.** New. [Diffs](REVIEW-GUIDE-TEST-DIFFS.md#t31).
     1. /Users/msollecito/coding/workspace/gradle-plugins/components/base/src/test/kotlin/sollecitom/plugins/conventions/task/jib/JibDockerBuildConventionTests.kt:
        `an image's classpath holds a runtime classpath file that isn't a jar, such as a nar`,
        `building an image refuses a runtime classpath entry the image can't hold`, `an image's JVM gets the main JVM arguments before the service's own flags`.
@@ -462,7 +512,8 @@ Commits are short hashes per repository, the main ones first; “and fixes” me
    2. A hand-over pauses the segment for up to about the queue size times the handler’s time (measured 1.6 s at a
       queue of 100 and 12.7 s at 1,000 with a 10 ms handler, upper bounds).
    3. A crashed consumer holds its segments for up to 60 s (v5’s grace period).
-   4. Pillar’s factories default to swissknife’s customisations: a new subscription starts from the earliest message.
+   4. Pillar’s factories default to swissknife’s producer customisations (no batching, ZLIB; owner approved); a new
+      subscription starts from the latest message, as before the migration, since batch K set it back (section 17).
    5. Pulsar v5’s client is unshaded, so its own dependencies are back in the service images: the element and
       modulith images built at the J landing hold `guava-33.7.2-jre`, `bcpkix-jdk18on` and `bcutil-jdk18on` 1.86,
       `jackson-databind` 2.23 and `snakeyaml` 2.7 (read from their Jib layers). Our own code and builds no longer
@@ -472,7 +523,8 @@ Commits are short hashes per repository, the main ones first; “and fixes” me
       step 6 `1d507508`; step 7 `2cf57424` (client), `f849e6d2` (producer), `aee3f65e` (consumer); step 8 `72d1bea5`;
       readiness `52274242`, `2c533cc6`, `73381465`; receive queue `7b337113`; README `daada2a5`; 1.0.110 `5cf24882`;
       follow-ups (1.0.111) `3e8c2b7c`, `d06dbd84`; each with fix rounds.
-   2. pillar: step 9 `a6e55b4`, `fae889e`, `a40d94a`; factory defaults `513124d`; 1.0.74 `3403f4b`.
+   2. pillar: step 9 `a6e55b4`, `fae889e`, `a40d94a`; factory defaults `513124d`; 1.0.74 `3403f4b`; the latest
+      start set back in batch K `7f200cb` (1.0.76).
    3. modulith-example: step 10 `11c0d44`, `2bfe99a`; element-service-example: step 11 `6453dc1`, `de36fb7`,
       `42520db` (`main` returns `Unit`); examples: step 12 `c566692`.
    4. gradle-plugins: `47870b4`, `ff725df` (`netty-tcnative` floor, 1.0.67), `149d439`, `165c886` (Jib, 1.0.70).
@@ -650,16 +702,16 @@ Commits are short hashes per repository, the main ones first; “and fixes” me
    2. K5: Jetty’s error page replaced by the fixed problem body (it showed the exception and Jetty’s version);
       numbers written as text bounded before parsing.
    3. K6: a fatal failure while serving halts the process through its one halter; JSON Schema validation refuses
-      nesting deeper than 32, JWT claims deeper than 512.
+      nesting deeper than 32 (a parameter with that default since batch K, section 17), JWT claims deeper than 512.
    4. K11: schemas checked free of `$ref` cycles and within validation’s depth; a pattern may use one variable-width
-      quantifier; User-Agent analysis capped and gated (the gate since removed on the owner’s decision of
-      30 December 2026).
+      quantifier; User-Agent analysis capped and gated (the gate’s removal, the owner’s decision of 30 December 2026,
+      is on swissknife branch `remove-ua-gate` and lands with the next release).
 2. **Why:** K6 halts on a `StackOverflowError`, so every recursive reader of request input had to be bounded first;
    K-b is api-and-sdk-design rule 14. Designs: [../backlog-k-design.md](../backlog-k-design.md),
    [../k6-fatal-errors-in-requests-design.md](../k6-fatal-errors-in-requests-design.md); CHANGES.md sections 12 to 14.
 3. **Changed:** every client sees a new error body format; a content type no lens accepts gets 415 with a body (it got
-   an empty one); a User-Agent beyond K11’s caps gets an unknown client (Review first, item 27; K11’s analysis gate
-   was removed on the owner’s decision of 30 December 2026).
+   an empty one); a User-Agent beyond K11’s caps gets an unknown client, and until the gate’s removal lands, so
+   does one that finds no analysis free within 5 ms (Review first, item 27).
 4. **Commits:**
    1. swissknife: K-b `14a5980a`, `c2e0f00c`, `94a47fe8`; K5 `6f58ed0c`, `05681c95`, `cd299304`, `f9f28a03`,
       `7e095f74`; K6 `6cd331e8`, `9032c427`, `02bf88a1`, `b153c45f`, `1693ae67`, `fa5477f5`; K11 `cafb6800`,
@@ -741,6 +793,34 @@ The window the owner asked about opens with a separate pass, from modulith-examp
 3. Each repo also carries two commits titled “WIP” (28 December, 09:13 and 17:47) holding dependency version bumps
    from update passes (for example Pulsar 5.0.2 and kotlinx-datetime 0.9.1 in swissknife `a50710b8`).
 
+### 17. The owner’s review round: batch K (30 December 2026)
+
+1. **What:**
+   1. Schema validation’s nesting depth is a parameter, `maxNestingDepth`, defaulting to 32
+      (`DEFAULT_MAX_VALIDATED_NESTING_DEPTH`, renamed from `MAX_VALIDATED_NESTING_DEPTH`), on `JsonSchema.validate`,
+      the body lens’s `map`, `ExamplesSchemaComplianceRule` and the `compliesWith` assertions;
+      `BoundedSchemaNestingRule` is a data class taking the same depth, so a service raising it checks its schemas
+      against it (Review first, item 30).
+   2. Pillar’s consumer factories, called without a customiser, apply `eventConsumerCustomization()`
+      (`messaging-pulsar-conventions`): swissknife’s consumer customisations with a new subscription starting from the
+      latest message. Producers keep swissknife’s defaults (no batching, ZLIB), and swissknife’s own consumer default
+      stays the earliest message (Review first, item 8).
+2. **Why:** the owner asked for the depth to be configurable, 32 by default, shared by the schema rule, and for
+   pillar’s consumers to start from the latest message; the Pulsar migration (`513124d`) had moved them to the
+   earliest without the owner asking.
+3. **Not in it:** the plan listed consumers no longer requiring the client’s message size limit, which they never
+   use; consumers still call `requiredMessageSizeLimit()`. The services still pass swissknife’s
+   `defaultConsumerCustomization()` themselves, so their consumers start from the earliest message; whether they
+   should take pillar’s latest start is open with the owner.
+4. **Pending, on branches:** swissknife `remove-ua-gate` (the User-Agent analysis gate removed, the caps kept) and
+   pillar `processor-retry-tests` (the processor’s retry tests assert what the message’s source is told); both land
+   with the next release.
+5. **Commits:**
+   1. swissknife: `5b9b697e`, `4569a036` (a test comment), 1.0.113 `e31d29f6`.
+   2. pillar: `7f200cb` (latest start), `5092f4b` (onto swissknife 1.0.113’s depth), 1.0.76 `1cbb24d`.
+   3. modulith-example `106deb0`, element-service-example `e3c3012`, examples `f524f05` (onto swissknife 1.0.113 and
+      pillar 1.0.76).
+
 ### Version list (the “Record the … publication” commits)
 
 1. gradle-plugins: 1.0.63 (G1, B, H), 1.0.64 (publication gate), 1.0.65 (HikariCP as SQL), 1.0.66
@@ -748,9 +828,10 @@ The window the owner asked about opens with a separate pass, from modulith-examp
    removed), 1.0.71 (Netty alignment), 1.0.72 (J9).
 2. swissknife: 1.0.99 (Flyway), 1.0.100 (A), 1.0.101 (Jackson CVEs, N), 1.0.102 (G2), 1.0.103 (log escaping),
    1.0.104 (Swagger 2 out), 1.0.105 (JDBC, J1–J4, J8, Pulsar steps 1–4, K2–K4), 1.0.106 (K-b, refused dispatch),
-   1.0.107 (K5), 1.0.108 (K6, K9), 1.0.109 (K11), 1.0.110 (Pulsar v5), 1.0.111 (follow-ups), 1.0.112 (J10).
+   1.0.107 (K5), 1.0.108 (K6, K9), 1.0.109 (K11), 1.0.110 (Pulsar v5), 1.0.111 (follow-ups), 1.0.112 (J10),
+   1.0.113 (batch K: validation depth as a parameter).
 3. pillar: 1.0.68 (C), 1.0.69 (G2), 1.0.70 (K3, J6, J8, Pulsar step 1), 1.0.71 (K-b), 1.0.72 (K6), 1.0.73 (K11),
-   1.0.74 (Pulsar v5), 1.0.75 (J5, J10).
+   1.0.74 (Pulsar v5), 1.0.75 (J5, J10), 1.0.76 (batch K: consumers start from the latest message).
 4. acme-schema-catalogue 1.0.22 and 1.0.23 (K-b); lattice 1.0.46.
 
 ## Not changed on purpose
@@ -762,11 +843,13 @@ The window the owner asked about opens with a separate pass, from modulith-examp
    [../api-records-design.md](../api-records-design.md).
 3. K5’s data-class sweep: dropped (the data-class rule belongs to another project); plan kept in
    [../k5-data-class-sweep-plan.md](../k5-data-class-sweep-plan.md).
-4. K13 and K14 (warming the User-Agent analyser, a pool for analyses): dropped; K11’s gate was later removed on
-   the owner’s decision of 30 December 2026; the K13 design is on workspace branch `k13-design`.
+4. K13 and K14 (warming the User-Agent analyser, a pool for analyses): dropped; K11’s gate is being removed on
+   the owner’s decision of 30 December 2026 (swissknife branch `remove-ua-gate`, lands with the next release); the
+   K13 design is on workspace branch `k13-design`.
 5. OpenTelemetry: kept as it is (owner, 28 December 2026).
 6. Gradle 10: not adopted (change E).
 7. facts: G1 stays on its branch `library-adoption-g1`; facts is unwired from the workspace flows and its `main` has
-   no commit in this window.
+   no commit in this window. Batch K moved that branch onto gradle-plugins 1.0.72 and swissknife 1.0.112
+   (`7b3fb5a`) so it builds, but it hasn’t reached `main`.
 8. The stub NATS adapter is still in the modulith image (`jnats` and swissknife’s `nats-client`), though row G lists
    keeping it out; no commit in the history addresses it.

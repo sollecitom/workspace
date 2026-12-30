@@ -1,11 +1,11 @@
 # Review guide: the tests’ diffs
 
 > Companion to /Users/msollecito/coding/workspace/analysis/library-feature-adoption/REVIEW-GUIDE.md (“Tests to
-> review”); written 30 December 2026. For each test there it shows the important lines, copied from the source at
-> the commit named above each block. A changed test shows its old and new lines (`-`/`+`). A new test shows its key
-> lines as `+`, since there is no before. Where the test pins a main-code change, the main-code lines follow, before
-> and after. `…` marks elided lines. “main” means the branch head as of this writing: swissknife `6175a808`, pillar
-> `f3390d4`, element-service-example `8651bd0`, gradle-plugins `c7c79ba`.
+> review”); written 30 December 2026 and brought up to batch K at 23:15 UTC. For each test there it shows the
+> important lines, copied from the source at the commit named above each block. A changed test shows its old and new
+> lines (`-`/`+`). A new test shows its key lines as `+`, since there is no before. Where the test pins a main-code
+> change, the main-code lines follow, before and after. `…` marks elided lines. “main” means the branch head as of
+> this writing: swissknife `ee9bcd0f`, pillar `0dcedfe`, element-service-example `e3c3012`, gradle-plugins `c7c79ba`.
 
 ## HTTP
 
@@ -134,7 +134,7 @@ new):
 +        assertThat(response.status.description).contains("not standard JSON")
 ```
 
-pillar main `f3390d4`, the same test today (later commits moved the reason from the status line into a typed body):
+pillar main `0dcedfe`, the same test today (later commits moved the reason from the status line into a typed body):
 
 ```diff
 +        assertThat(response.status).isEqualTo(BAD_REQUEST)
@@ -429,13 +429,81 @@ swissknife `9032c427` and `348d4580`, `JsonSchema.kt` (main code) and `JsonSchem
 
 K6 halts on a `StackOverflowError`, so every reader that recurses over request input had to be capped first. Yauaa
 recurses with a User-Agent’s nesting, and json-sKema with the JSON’s. A body 512 deep overflowed a request thread
-against a self-referring schema, so validation refuses JSON deeper than 32 before it starts. The concurrency gate’s
-test (`ConcurrentAnalysesTests`) is moot: the gate is being removed.
+against a self-referring schema, so validation refuses JSON deeper than 32 before it starts. Batch K renamed the
+constant `DEFAULT_MAX_VALIDATED_NESTING_DEPTH` and made the depth a parameter (entry 12). The concurrency gate’s test
+(`ConcurrentAnalysesTests`) is moot: the gate is being removed on swissknife branch `remove-ua-gate`, which lands
+with the next release.
+
+<a id="t12"></a>
+### 12. Validation’s nesting depth is the caller’s to set, 32 by default
+
+swissknife `5b9b697e`, `JsonSchema.kt` and `BoundedSchemaNestingRule.kt` (main code):
+
+```diff
+-    fun validate(json: JSONObject, parentPath: List<String> = emptyList()): ValidationFailure? = value.validate(json.withinValidatedNestingDepth())?.adapted(parentPath)
++    fun validate(json: JSONObject, parentPath: List<String> = emptyList(), maxNestingDepth: Int = DEFAULT_MAX_VALIDATED_NESTING_DEPTH): ValidationFailure? = value.validate(json.withinNestingDepth(maxNestingDepth))?.adapted(parentPath)
+…
+-        const val MAX_VALIDATED_NESTING_DEPTH = 32
++        const val DEFAULT_MAX_VALIDATED_NESTING_DEPTH = 32
+…
+-        require(depth <= JsonSchema.MAX_VALIDATED_NESTING_DEPTH) { "JSON nested deeper than ${JsonSchema.MAX_VALIDATED_NESTING_DEPTH} isn't validated" }
++        require(depth <= maxNestingDepth) { "JSON nested deeper than $maxNestingDepth isn't validated" }
+…
+-data object BoundedSchemaNestingRule : ComplianceRule<JsonSchema> {
+…
+-    const val MAXIMUM_NESTING_DEPTH = JsonSchema.MAX_VALIDATED_NESTING_DEPTH
++data class BoundedSchemaNestingRule(val maxNestingDepth: Int = JsonSchema.DEFAULT_MAX_VALIDATED_NESTING_DEPTH) : ComplianceRule<JsonSchema> {
+…
+-                nesting.levels > MAXIMUM_NESTING_DEPTH -> TooDeep(depth = nesting.levels)
++                nesting.levels > maxNestingDepth -> TooDeep(depth = nesting.levels, maxNestingDepth = maxNestingDepth)
+```
+
+swissknife `5b9b697e`, `JsonSchemaNestingTests.kt`, `BoundedSchemaNestingRuleTests.kt` and `BodyLensExtensionsTests.kt`
+(tests, new):
+
+```diff
++    fun `attempting to validate an object nested deeper than a raised depth allows`() {
++        val raisedDepth = JsonSchema.DEFAULT_MAX_VALIDATED_NESTING_DEPTH + 8
++        val attempt = catchingFailures { selfReferringObject.validate(nestedObject(raisedDepth + 1), maxNestingDepth = raisedDepth) }
++        assertThat(attempt).failedThrowing<IllegalArgumentException>()
++    }
+…
++    fun `checking a schema nesting values one level deeper than a lowered depth`() {
++        val loweredDepth = JsonSchema.DEFAULT_MAX_VALIDATED_NESTING_DEPTH / 2
++        val schema = nestedProperties(levels = loweredDepth + 1).asSchema()
++        val result = schema.checkAgainstRules(BoundedSchemaNestingRule(maxNestingDepth = loweredDepth))
++        assertThat(result).isNotCompliantWithOnlyViolation(BoundedSchemaNestingRule.TooDeep(depth = loweredDepth + 1, maxNestingDepth = loweredDepth))
++    }
+…
++    fun `attempting to read a body nested deeper than a configured depth`() {
++        val raisedDepth = JsonSchema.DEFAULT_MAX_VALIDATED_NESTING_DEPTH + 8
++        val lens = Body.jsonObject().map(AnyObjectSerde, maxNestingDepth = raisedDepth).toLens()
++        val request = nestedObject(depth = raisedDepth + 1).toString().asJsonRequest()
++        val attempt = catchingFailures { lens(request) }
++        assertThat(attempt).failedThrowing<LensFailure>()
+```
+
+swissknife `5b9b697e`, the existing cases (test, changed onto the default’s name):
+
+```diff
+-        val attempt = onASmallStack { catchingFailures { selfReferringObject.validate(nestedObject(JsonSchema.MAX_VALIDATED_NESTING_DEPTH + 1)) } }
++        val attempt = onASmallStack { catchingFailures { selfReferringObject.validate(nestedObject(JsonSchema.DEFAULT_MAX_VALIDATED_NESTING_DEPTH + 1)) } }
+…
+-        val result = schema.checkAgainstRules(BoundedSchemaNestingRule)
++        val result = schema.checkAgainstRules(BoundedSchemaNestingRule())
+```
+
+K6 fixed the depth at 32 for every caller. The owner asked for it to be configurable, 32 by default, and shared by the
+schema rule, so a service that validates deeper JSON checks its schemas against the same depth. The KDoc says what
+raising it costs: several stack frames a level, about 100 levels overflowed a 512 KiB stack, and a stack overflow
+while reading a request halts the process. The default-depth cases still run on the smallest stack a service runs
+with; the raised-depth cases run on the test thread’s, so they prove the parameter is honoured, not that a raised
+depth fits a request thread. Nothing in pillar or the services raises it.
 
 ## Messaging
 
-<a id="t12"></a>
-### 12. A value over the size limit is refused instead of chunked
+<a id="t13"></a>
+### 13. A value over the size limit is refused instead of chunked
 
 swissknife `f849e6d2`, the producer defaults and `SizeLimitedSchema.kt` (main code) and `PulsarProducerTests.kt`
 (test, new):
@@ -473,8 +541,8 @@ The v4 producer chunked large values. Chunking was turned off because Pulsar can
 moves mid-value (probed, reported as apache/pulsar#29939). Every producer’s schema now refuses a value over the
 client’s limit before it’s sent, so nothing our producers write is something our consumers can’t read.
 
-<a id="t13"></a>
-### 13. Only `topic://` topics exist
+<a id="t14"></a>
+### 14. Only `topic://` topics exist
 
 swissknife `aee3f65e`, `Topic.kt` (main code) and `TopicTests.kt` (test, new); `81803fdc` is the test removed:
 
@@ -497,8 +565,8 @@ Every topic is now a native scalable topic. No data exists, so there is no migra
 workspace’s templates rule). A `persistent://` literal left anywhere fails to parse instead of silently reaching a
 v4-style topic.
 
-<a id="t14"></a>
-### 14. An undecodable message is skipped instead of halting the service
+<a id="t15"></a>
+### 15. An undecodable message is skipped instead of halting the service
 
 swissknife `aee3f65e`, `PulsarStreamMessageConsumer.kt` (main code) and `PulsarStreamConsumerTests.kt` (test, new):
 
@@ -531,8 +599,8 @@ A decode failure used to throw `UndecodableMessageException`, which halted the p
 crash-looped on one bad message. The owner decided (decision I) that a message is skipped, acknowledged and logged,
 only when its bytes can’t be decoded. The test shows a skip never acknowledges a message handed over before it.
 
-<a id="t15"></a>
-### 15. An unknown or unsupported type retries in place; a fatal failure halts
+<a id="t16"></a>
+### 16. An unknown or unsupported type retries in place; a fatal failure halts
 
 pillar `89f9f5e` → `a6e55b4`, `MessagingEventProcessorTests.kt` (test, changed):
 
@@ -573,10 +641,10 @@ A missing or unsupported type is code not yet deployed, so it now retries in pla
 halting. The `catch (error: Throwable)` retried an `OutOfMemoryError` for ever. Each attempt now runs under the
 failure policy, so a fatal failure reaches the halter (Pulsar step 9 and J5).
 
-<a id="t16"></a>
-### 16. A writer schema that can’t be fetched retries instead of halting
+<a id="t17"></a>
+### 17. A writer schema that can’t be fetched retries instead of halting
 
-swissknife main `6175a808`, `PulsarSchemaFetchRetryTests.kt` (test, new in `3daf5d44`):
+swissknife main `ee9bcd0f`, `PulsarSchemaFetchRetryTests.kt` (test, new in `3daf5d44`):
 
 ```diff
 +        pause()
@@ -596,10 +664,10 @@ With the broker paused, a schema fetch fails. Before, that failed the decode and
 decode table classifies it as a retry (row `SCHEMA_FETCH`): the consumer waits and retries, shows it in its health
 detail, and hands the message over once the broker is back.
 
-<a id="t17"></a>
-### 17. Order holds when a segment changes owner
+<a id="t18"></a>
+### 18. Order holds when a segment changes owner
 
-swissknife main `6175a808`, `PulsarStreamConsumerTests.kt` (test, new):
+swissknife main `ee9bcd0f`, `PulsarStreamConsumerTests.kt` (test, new):
 
 ```diff
 +        val acknowledgingUpTo = AtomicInteger(20)
@@ -621,8 +689,8 @@ v4’s Failover subscription switched owners at once, so two consumers could pro
 v5 releases a segment only once its old owner has acknowledged what it was given. The next owner resumes at the first
 unacknowledged message (21), in order, at the cost of a pause.
 
-<a id="t18"></a>
-### 18. Consumers join readiness, checked after the modules start
+<a id="t19"></a>
+### 19. Consumers join readiness, checked after the modules start
 
 element-service-example `de36fb7`, `Service.kt` (main code) and `InProcessServiceTests.kt` (test, new):
 
@@ -642,7 +710,7 @@ element-service-example `de36fb7`, `Service.kt` (main code) and `InProcessServic
 +            assertThat(attempt).isFailure().messageContains("compliance-plan-events")
 ```
 
-swissknife main `6175a808`, `ConsumerHealthTests.kt` (test, new in `3daf5d44`):
+swissknife main `ee9bcd0f`, `ConsumerHealthTests.kt` (test, new in `3daf5d44`):
 
 ```diff
 +        val health = ConsumerHealth(consumerName = CONSUMER, handOverLimit = 2.minutes, topics = emptySet(), timeSource = time)
@@ -656,10 +724,11 @@ v4’s `start()` failed when a subscribe failed. A v5 subscribe can be refused a
 wrong, so it can’t be decided at `start()`. Readiness fails only for what no retry fixes, and services check their
 consumers after starting the modules, so a missing topic still stops the start-up.
 
-<a id="t19"></a>
-### 19. Pillar’s factories default to swissknife’s customisations
+<a id="t20"></a>
+### 20. Pillar’s consumer factories start a new subscription from the latest message; its producers take swissknife’s defaults
 
-pillar `513124d`, `AvroPulsarClientUtils.kt` (main code) and `PulsarFactoryDefaultsTests.kt` (test, new):
+pillar `513124d`, `AvroPulsarClientUtils.kt` (main code) and `PulsarFactoryDefaultsTests.kt` (test, new; batch K
+changed both, below):
 
 ```diff
 -fun <EVENT : Event> PulsarClient.newMessageConsumer(topicAndSerde: TopicAndSerde<EVENT>, instanceInfo: InstanceInfo, options: PulsarStreamConsumerOptions, customize: StreamConsumerBuilder<GenericRecord>.() -> StreamConsumerBuilder<GenericRecord> = { this }): ReadinessAwareMessageConsumer<EVENT> = newMessageConsumer(topicAndSerde.serde, topicAndSerde.topic, instanceInfo, options, customize)
@@ -675,12 +744,42 @@ pillar `513124d`, `AvroPulsarClientUtils.kt` (main code) and `PulsarFactoryDefau
 +        assertThat(received.value.colour).isEqualTo("written before the subscription")
 ```
 
-The `{ this }` default left Pulsar’s own settings: a new subscription from the latest message, batching on, no
-compression. The factories now apply swissknife’s customisations unless the caller passes its own. So a new
-subscription reads from the earliest message, and producers don’t batch or chunk. This was a step 9 follow-up.
+pillar `7f200cb` (batch K), `EventConsumerCustomization.kt` (main code, new), `AvroPulsarClientUtils.kt` and
+`JsonPulsarClientUtils.kt` (main code) and `PulsarFactoryDefaultsTests.kt` (test, changed):
 
-<a id="t20"></a>
-### 20. Element reports only an unavailable Pulsar as a downstream outage
+```diff
++fun <VALUE> StreamConsumerBuilder<VALUE>.eventConsumerCustomization(): StreamConsumerBuilder<VALUE> = defaultConsumerCustomization().subscriptionInitialPosition(SubscriptionInitialPosition.LATEST)
+…
+-… customize: StreamConsumerBuilder<GenericRecord>.() -> StreamConsumerBuilder<GenericRecord> = { defaultConsumerCustomization() }): ReadinessAwareMessageConsumer<EVENT> = …
++… customize: StreamConsumerBuilder<GenericRecord>.() -> StreamConsumerBuilder<GenericRecord> = { eventConsumerCustomization() }): ReadinessAwareMessageConsumer<EVENT> = …
+…
+-    fun `a consumer made without a customizer starts a new subscription from the earliest message`() = test(timeout = 60.seconds) {
++    fun `subscribing with a consumer made without a customizer, between two messages`() = test(timeout = 60.seconds) {
+-        client.newMessageProducer(topicAndSerde, instance).also { producer -> producer.start(); producer.produce(topicAndSerde.toOutboundMessage(newPaint("written before the subscription"))); producer.stop() }
++        val producer = client.newMessageProducer(topicAndSerde, instance).apply { start() }
++        producer.produce(topicAndSerde.toOutboundMessage(newPaint("written before the subscription")))
+         val consumer = client.newMessageConsumer(topicAndSerde, instance, options = PulsarStreamConsumerOptions())
+         consumer.start()
++        val _ = consumer.checkReadiness(timeout = 30.seconds)
++        producer.produce(topicAndSerde.toOutboundMessage(newPaint("written after the subscription")))
+…
+-        assertThat(received.value.colour).isEqualTo("written before the subscription")
++        assertThat(received.value.colour).isEqualTo("written after the subscription")
+```
+
+The `{ this }` default left Pulsar’s own settings: a new subscription from the latest message, batching on, no
+compression. `513124d`, a step 9 follow-up, made the factories apply swissknife’s customisations unless the caller
+passes its own, so a new subscription read from the earliest message and producers stopped batching and chunking.
+The owner hadn’t asked for the earliest start and asked for the latest, so batch K gave the consumer factories
+`eventConsumerCustomization()`: swissknife’s consumer customisations with the start at the latest message, set
+explicitly instead of left to Pulsar. Producers keep swissknife’s defaults (owner approved), and swissknife’s own
+`defaultConsumerCustomization()` still starts from the earliest. The test now publishes before and after the
+consumer is ready on a one-segment topic and receives only the later message. It runs the Avro factory only; the JSON
+factory’s default is the same change, untested. Both services pass `defaultConsumerCustomization()` themselves, so
+their consumers still start from the earliest message.
+
+<a id="t21"></a>
+### 21. Element reports only an unavailable Pulsar as a downstream outage
 
 element-service-example `8a38fdd`, `PulsarCompliancePlanLifecycleNotifier` (main code) and its tests (new):
 
@@ -704,8 +803,8 @@ refusal passes through as itself.
 
 ## SQL and migrations
 
-<a id="t21"></a>
-### 21. A read states its row cap, and more rows fail
+<a id="t22"></a>
+### 22. A read states its row cap, and more rows fail
 
 element-service-example `f955a2e`, `CompliancePlansOperations.kt` (main code):
 
@@ -729,10 +828,10 @@ R2DBC’s reads had no cap, and `awaitSingleOrNull` returned the first of severa
 cap, runs in one round trip, and fails with `RowLimitExceeded` after reading at most one row past it. The JDBC switch
 design asked for this.
 
-<a id="t22"></a>
-### 22. A cancelled caller stops the running statement
+<a id="t23"></a>
+### 23. A cancelled caller stops the running statement
 
-swissknife main `6175a808`, `SqlCancellationTests.kt` (test, new in `091ba21b`):
+swissknife main `ee9bcd0f`, `SqlCancellationTests.kt` (test, new in `091ba21b`):
 
 ```diff
 +            val calls: List<suspend () -> Unit> = listOf(
@@ -748,10 +847,10 @@ swissknife main `6175a808`, `SqlCancellationTests.kt` (test, new in `091ba21b`):
 Coroutine cancellation didn’t stop a running R2DBC query; this was one reason for the switch. A cancelled caller now
 cancels the statement on the server: a 30-second sleep ends within 2 seconds, and its session goes away.
 
-<a id="t23"></a>
-### 23. Connection URL options are classified, and refused by name
+<a id="t24"></a>
+### 24. Connection URL options are classified, and refused by name
 
-swissknife main `6175a808`, `RefusedUrlOptions.kt` (main code, new in `7f3c921c`) and `UrlOptionsTests.kt` (test, new):
+swissknife main `ee9bcd0f`, `RefusedUrlOptions.kt` (main code, new in `7f3c921c`) and `UrlOptionsTests.kt` (test, new):
 
 ```diff
 +internal class RefusedUrlOptions(names: ConnectionSettingNames) {
@@ -768,8 +867,8 @@ Nothing in our old SQL code refused a URL option. Each pgjdbc option is now hono
 name at start-up when it would break the timeout model, the TLS mode or the hosts the URL names. Refusing the
 `service` option closes a file that could set TLS behind our back.
 
-<a id="t24"></a>
-### 24. Flyway migrations
+<a id="t25"></a>
+### 25. Flyway migrations
 
 swissknife `81803fdc` (Liquibase, before) and `62ad62bc`, `e64d11e5` (Flyway, after), the migrator (main code):
 
@@ -783,7 +882,7 @@ swissknife `81803fdc` (Liquibase, before) and `62ad62bc`, `e64d11e5` (Flyway, af
 +            placeholderReplacement(false)
 ```
 
-swissknife main `6175a808`, `PostgresFlywayMigratorTests.kt` (tests, new in `62ad62bc`):
+swissknife main `ee9bcd0f`, `PostgresFlywayMigratorTests.kt` (tests, new in `62ad62bc`):
 
 ```diff
 +        val misnamed = "V1_create_greetings.sql"
@@ -806,8 +905,8 @@ migrator also logged the full JDBC URL, which could carry a password (change N).
 
 ## Configuration
 
-<a id="t25"></a>
-### 25. YAML: colliding keys refused, empty documents hold no settings
+<a id="t26"></a>
+### 26. YAML: colliding keys refused, empty documents hold no settings
 
 swissknife `81803fdc`, `StandardEnvironment.kt` (before), and `bf873776`, the YAML reader (after):
 
@@ -834,8 +933,8 @@ K9): a collision is refused as `SetTwiceInSource`, and an empty document holds n
 
 ## The failure-policy sweep (J)
 
-<a id="t26"></a>
-### 26. A check that throws an `Error` fails only that check
+<a id="t27"></a>
+### 27. A check that throws an `Error` fails only that check
 
 swissknife `ca19802e`, `ReadinessProbes.kt` (main code) and `ReadinessProbesTests.kt` (test, new):
 
@@ -856,8 +955,8 @@ swissknife `ca19802e`, `ReadinessProbes.kt` (main code) and `ReadinessProbesTest
 policy contains every non-fatal failure at this boundary, so that check alone fails, while a fatal failure still
 propagates. This is J1, row 50 of the sweep.
 
-<a id="t27"></a>
-### 27. `…OrNull` answers stop hiding real failures
+<a id="t28"></a>
+### 28. `…OrNull` answers stop hiding real failures
 
 lattice `96b7a5e`, `Position.kt` (main code) and `PositionTests.kt` (test, new):
 
@@ -887,8 +986,8 @@ Both answered null after catching every failure, so a broken implementation, or 
 like “unrelated” or “not there”. Each now asks the question directly, and a real failure surfaces with its own error.
 These are rows 18 and 19 of the sweep.
 
-<a id="t28"></a>
-### 28. `…OrFailure` outcomes kept
+<a id="t29"></a>
+### 29. `…OrFailure` outcomes kept
 
 swissknife `5cf3ad6d`, `Access.kt` (main code), and `df52068f`, `OrFailureTests.kt` (test, new):
 
@@ -905,8 +1004,8 @@ message. The owner kept these functions (“those are libraries”), so the flaw
 
 ## Builds and images
 
-<a id="t29"></a>
-### 29. Builds refuse bypassing the failure policy, and a split BOM family
+<a id="t30"></a>
+### 30. Builds refuse bypassing the failure policy, and a split BOM family
 
 gradle-plugins `52b5847`, `FailurePolicyConventionsTests.kt` (test, new):
 
@@ -941,8 +1040,8 @@ Builds now fail on a broad catch (J9, so new code can’t bypass the policy) and
 its minimum. G1’s review found that a `strictly` or enforced-platform version below a floor silently won. Builds also
 fail on a BOM family split across versions (K3), which would otherwise fail only at run time.
 
-<a id="t30"></a>
-### 30. Images: the whole runtime classpath, and native access
+<a id="t31"></a>
+### 31. Images: the whole runtime classpath, and native access
 
 gradle-plugins `9571e37` and `165c886`, `JvmConfiguration.kt` and `JibDockerBuildConvention.kt` (main code) and
 `JibDockerBuildConventionTests.kt` (test, new):
@@ -973,7 +1072,7 @@ are gone (change B).
 <a id="i1"></a>
 ### i1. Acknowledgement vectors and held skips
 
-swissknife main `6175a808`, `TopicAcknowledgementsTests.kt` (test, new):
+swissknife main `ee9bcd0f`, `TopicAcknowledgementsTests.kt` (test, new):
 
 ```diff
 +        val handed = acknowledgements.consumed(segment = A, position = "A1").also(acknowledgements::handedOver)
@@ -984,12 +1083,12 @@ swissknife main `6175a808`, `TopicAcknowledgementsTests.kt` (test, new):
 ```
 
 A skip after an unacknowledged message is held, then sent with that message’s acknowledgement. This is how a skip
-never acknowledges past a message still being handled (entry 14).
+never acknowledges past a message still being handled (entry 15).
 
 <a id="i2"></a>
 ### i2. The decode table
 
-swissknife main `6175a808`, `PulsarDecodeFailureTests.kt` (test, new):
+swissknife main `ee9bcd0f`, `PulsarDecodeFailureTests.kt` (test, new):
 
 ```diff
 +        val failure = wrapped(EOFException().thrownAt("org.apache.avro.io.BinaryDecoder").apply { initCause(PulsarClientException.TimeoutException("slow")) })
@@ -997,12 +1096,12 @@ swissknife main `6175a808`, `PulsarDecodeFailureTests.kt` (test, new):
 ```
 
 What looks like corrupt bytes, but carries a Pulsar client exception in its chain, is retried as a schema fetch, never
-skipped. This is the rule that keeps a transient failure from being dropped (entry 14).
+skipped. This is the rule that keeps a transient failure from being dropped (entry 15).
 
 <a id="i3"></a>
 ### i3. The assignment-aware consumer’s locking
 
-swissknife main `6175a808`, `PartitionAssignmentsTests.kt` (test, new):
+swissknife main `ee9bcd0f`, `PartitionAssignmentsTests.kt` (test, new):
 
 ```diff
 +        assignments.handingOver(segment = 0, sequence = 1)
@@ -1018,7 +1117,7 @@ The hand-over is decided under the lock `stop()` takes, so no message is handed 
 <a id="i4"></a>
 ### i4. v5’s internals stay reachable
 
-swissknife main `6175a808`, `PulsarClientInternalsSpecification.kt` (test kit, new):
+swissknife main `ee9bcd0f`, `PulsarClientInternalsSpecification.kt` (test kit, new):
 
 ```diff
 +    fun `the Pulsar version on the runtime classpath is the one swissknife was built against`() {
@@ -1035,7 +1134,7 @@ consumer reaches fails that build, rather than a consumer in production.
 <a id="i5"></a>
 ### i5. The failure policy’s cleanup forms
 
-swissknife main `6175a808`, `SuspendRethrowingAfterTests.kt` (new in J10) beside `RethrowingAfterTests.kt` (older):
+swissknife main `ee9bcd0f`, `SuspendRethrowingAfterTests.kt` (new in J10) beside `RethrowingAfterTests.kt` (older):
 
 ```diff
 +        assertFailure { suspendRethrowingAfter(cleanUp = { throw cleanupFailure }) { throw thrown } }.isSameInstanceAs(cleanupFailure)
@@ -1074,7 +1173,7 @@ checks the rows each transaction leaves.
 <a id="i7"></a>
 ### i7. How the halt is forced
 
-swissknife main `6175a808`, `ProcessHalterTests.kt` (test):
+swissknife main `ee9bcd0f`, `ProcessHalterTests.kt` (test):
 
 ```diff
 +        val halter = halter(log = RecordingHaltLog(steps), startThread = { name, _, _ -> steps.add(name) })
@@ -1083,7 +1182,7 @@ swissknife main `6175a808`, `ProcessHalterTests.kt` (test):
 ```
 
 The deadline thread starts before the reason is logged, so a log write that blocks can’t stop the halt (J2). This is
-what entries 7 and 15 rely on.
+what entries 7 and 16 rely on.
 
 <a id="i8"></a>
 ### i8. Netty modules on one version
