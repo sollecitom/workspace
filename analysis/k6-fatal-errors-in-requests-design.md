@@ -81,8 +81,9 @@ path, so a hostile request can be traced.
 ### 2. The first halt wins, process-wide
 
 **Decision:** there is one halter per process, built once in each service's starter and passed to every processor and
-to every `HttpApi`. Only the first call to `halt` starts the deadline and the orderly exit. Each later call is logged
-at error level as “already halting”, with its failure and where it happened, and is never dropped silently.
+to every `HttpApi`. Only the first call to `halt` starts the deadline and the orderly exit. Each later call is
+recorded as “already halting”, never dropped silently: the first later failure of each class is logged in full at
+error level, and the rest are counted in a periodic summary line.
 
 **Reasons:**
 
@@ -97,8 +98,11 @@ at error level as “already halting”, with its failure and where it happened,
 2. **Several fatal failures at once are likely.** A fatal failure in a readiness check, for example, reaches every
    waiting health request through `Deferred.await`. Today each of those calls starts its own deadline and exit thread,
    and logs the halt again.
-3. **A later failure is still evidence.** It may be a second cause, not the same one again, so it's logged, not
+3. **A later failure is still evidence.** It may be a second cause, not the same one again, so it's recorded, not
    dropped.
+4. **But it mustn't flood the log.** A systemic fatal failure (a `NoClassDefFoundError` on every request and every
+   health probe) would otherwise write one stack trace per request for the whole grace period. Logging each failure
+   class once in full, and counting the rest, keeps every distinct cause and stays bounded.
 
 ### 3. The halter is an input of the service factories, and `HttpApi` requires one
 
@@ -143,6 +147,17 @@ The options considered:
 | 2. Unwrap the JDK's transport wrappers (chosen) | a fatal failure, or one of the four wrappers whose cause counts, following such wrappers only | a wrapper type defined by a library is missed |
 | 3. Walk every cause | any failure with a fatal failure anywhere in its causes | halts on failures a library deliberately recovered from |
 
+**Knock-on effects, written down:**
+
+1. **The messaging path.** A wrapped fatal failure in a message handler now halts the process instead of being
+   retried. That's strictly better, for the reason above, but it's a change on the messaging path, so the failure
+   policy's README says so.
+2. **The Pulsar internals probe (change J, row F1).** Its typed `catch (ReflectiveOperationException)` must stay
+   outside `catchingFailures`, so a probe's `InvocationTargetException(NoSuchMethodError)` still becomes `Refused`, as
+   the probe means it to. That needs one line at that site and a test pinning it. An
+   `UndeclaredThrowableException(LinkageError)` from a proxy would now halt instead, which is decision 4 working as
+   meant.
+
 It lands in K6's swissknife step, with tests for:
 
 1. each wrapper type around each kind of fatal failure;
@@ -162,11 +177,12 @@ row needs a cap and a test pinning it before K6 lands.
 |---|---|---|---|
 | JSON bodies (`Body.jsonObject`, `Body.jsonArray`) and the invocation-context header, through `JSONObject.parse` | org.json builds the tree recursively | Jackson's streaming check runs first, without recursion, and refuses nesting deeper than `JsonParsing.MAX_NESTING_DEPTH` (512) | exists: `JsonParsingTests` refuses depth 513. **To add:** a body 512 deep goes through the whole read path on a request thread (parsing, schema validation, deserialisation) and is answered, with no halt |
 | Schema validation of those bodies and that header (`validatedAgainstSchemaOf`, `InvocationContextHeaderValue`) | `JsonSchema.validate` re-serialises the JSON (org.json, recursively). json-sKema then re-parses it and validates it recursively | the 512 cap above; json-sKema's own parser cap is 100,000, too deep to protect the stack | the test above, against a schema that applies to nested values |
-| Schema `pattern` and `format` keywords | java.util.regex recurses once per repetition of a quantified group | no pattern in the schemas has a quantified group: the only one is `^[0-9]{1,100}$`. json-sKema's `date-time` and `uri` checks use a group-free regex and `java.net.URI` | **to add:** a check that refuses a schema `pattern` with a quantified group unless the schema also has `maxLength` |
+| Schema `pattern` and `format` keywords | java.util.regex recurses once per repetition of a quantified group | no pattern in the schemas has a quantified group: the only one is `^[0-9]{1,100}$`. json-sKema's `date-time` and `uri` checks use a group-free regex and `java.net.URI` | **to add:** a check that refuses a schema `pattern` with a quantified group unless the schema also has a `maxLength` of at most 1,000 characters (the probe overflowed at about 6 KB), and a test that matches the worst-case input of that length against such a pattern on a request thread, with no overflow |
 | `ReasonName.FORMAT` | `(-[a-z0-9]+)*` twice; overflows at about 6 KB | **to add:** refuse a reason name longer than 128 characters before matching | **to add:** a 10 KB name is refused with `IllegalArgumentException`, not an overflow |
 | `CurrencyAmountJsonSerde`'s units (`^[0-9]{1,100}$`) | doesn't recurse: a character class, at most 100 repetitions | 100 digits | exists: `CurrencyAmountJsonSerializationTests` |
 | http4k routing (`UriTemplate`: `^(/+)?(.*?)(/+)?$`, and `([^/]+)` for each variable) | no quantified group repeats without bound | Jetty's request-header limit (8 KiB) bounds the URI | **to add:** a request with the longest path Jetty accepts is answered 404, not an overflow |
 | JWTs in pillar's gateway filters (jose4j, then `JoseJwtAdapter.claimsAsJson`) | jose4j parses with explicit stacks, not recursion. `JoseJwtAdapter` re-serialises the claims (`toJson`, recursively) before `JSONObject.parse` caps them at 512 | the 8 KiB header limit. **To confirm** in the code step whether jose4j reads the claims before verifying the signature. If it does, cap the claims' depth or size before jose4j reads them | **to add:** a token with the deepest claims an 8 KiB header can carry is refused or read, with no overflow; and, if the cap is needed, a test pinning it |
+| User-Agent headers, which pillar's gateway reads for every request (`GatewayInvocationContextFilter.kt:78`, then swissknife's `YauaaClientInfoAnalyzer`) | Yauaa parses with an ANTLR-generated recursive-descent parser, so deeply nested input such as `(((…` recurses with its size | Yauaa's default maximum User-Agent length is 2,048 characters (`UserAgentStringMatchMaker.DEFAULT_USER_AGENT_MAX_LENGTH`, Yauaa 8.4.0). **To add:** set it explicitly with `withUserAgentMaxLength`, so the cap is ours, not a library default; lower it if the test below fails at 2,048 | **to add:** deeply nested User-Agents at the cap and at Jetty's 8 KiB header limit are answered, with no halt |
 | Request values written to logs (`DefaultFormatToString`) | doesn't recurse: a single character class | none needed | none needed |
 | Domain deserialisers (`JsonSerde`) | they follow the type's shape, so only a type that contains itself recurses with the input | none known. **To check** in the code step: list any such type and cap its depth | one for each type found |
 
@@ -266,14 +282,18 @@ no halt. By decision 4, a `CompletionException`, `ExecutionException`, `Invocati
 2. **The first call acts; every later call is logged.** The first call does what `halt` does today. An atomic flag
    turns every later call into one error-level “already halting” line, with its failure and where it happened. It
    starts no second deadline and no second exit.
-3. **That state is the process's, not the halter's.** The flag lives in one process-wide state that every standard
-   halter shares, whoever built it. So no halter, `ProcessHalter.system` included, can ever act as a second,
-   independent one. `system`'s KDoc says so. Its own tests reach a fresh state through the internal constructor, so
-   one test's halt never turns another's into “already halting”.
-4. **A shutdown the orchestrator started counts as halting too.** The halter never calls `exit` while the JVM is
-   already shutting down, because in that state `exit` blocks for good. It still starts its deadline once, so a
-   shutdown stuck after a fatal failure still ends. To know about such a shutdown, the process-wide state registers
-   one shutdown hook, when it's first used, that marks the shutdown as under way. (Subject to the review's confirm.)
+3. **That state is passed in, explicitly.** The standard implementation takes a `HaltingState`: the flag, and the
+   record of later failures. There's one process instance, built once per process. `fromEnvironment` and the `system`
+   factory both use it, so no halter, `system` included, can act as a second, independent one, and `system`'s KDoc
+   says so. Tests pass a fresh `HaltingState`, or use plain recorders, and nothing in a test JVM halts through the
+   process instance. So one test's halt can never turn another's into “already halting”, whatever the order or
+   parallelism.
+4. **A shutdown already under way needs nothing special.** If the orchestrator has started a shutdown, the halter's
+   `exit` call parks: on JDK 25, `Runtime.exit` synchronises on `Shutdown.class` during a shutdown
+   (`Shutdown.java:159-170`). The JVM then halts after its hooks, with the shutdown's own status. The deadline still
+   starts once, so a shutdown stuck after a fatal failure still ends. There is no shutdown hook. The review found that
+   one would change nothing: it would race the other hooks, which the JDK starts all at once, and registering it during
+   a shutdown throws.
 5. **Wiring:**
    - each starter's `main` builds `ProcessHalter.fromEnvironment(environment)` once;
    - it passes the halter to `WebService.elementExample(environment, halter)` (and `modulithExample`);
@@ -287,12 +307,12 @@ no halt. By decision 4, a `CompletionException`, `ExecutionException`, `Invocati
    with today's class as its standard implementation, built by `fromEnvironment`. This follows the codebase's
    `LifecycleManager.standard` idiom, and tests implement the interface with a recorder.
 7. **`ProcessHalter.system` stays** (decided): an unused library API isn't dead code. It shares the process-wide state
-   (item 3), so it can never become a second, independent halter.
+   (item 3), through the process instance, so it can never become a second, independent halter.
 
 ### Testing it without stopping the test JVM
 
-The `HttpApi` tests pass a recorder, or a `ProcessHalter` built with recording `exit` and `forceHalt`. They go through a
-real server over a socket, as K5's tests do.
+The `HttpApi` tests pass plain recorders, implementing the `ProcessHalter` interface. They go through a real server
+over a socket, as K5's tests do.
 
 1. **A fatal endpoint halts.** An endpoint throws `NoClassDefFoundError`. The halt is called once, with that failure
    and the request's method and path (not its query), and the client gets the fixed 500 body.
@@ -302,17 +322,20 @@ real server over a socket, as K5's tests do.
 4. **A fatal filter halts.** A fatal failure in a filter before routing, in `RequestBodySizeLimit`'s place: the halt is
    called.
 5. **Halting doesn't hold the request thread.** The response arrives while a recording halter's `exit` blocks.
-6. **Two fatal failures at once give one halt.** Two concurrent requests both fail fatally. `exit` and the deadline
-   each start once, and the second failure is logged as “already halting”.
+6. **Two fatal failures at once give one halt.** Two concurrent requests both fail fatally, through a standard halter
+   built with a fresh `HaltingState` and recording `exit` and `forceHalt`. `exit` and the deadline each start once, and
+   the second failure is recorded as “already halting”.
 7. **A request in flight completes during `HttpApi.stop()`.** It runs on another thread and started before the stop.
 
 The `ProcessHalter` unit tests cover the rest:
 
-8. **A halt while a shutdown is in progress doesn't call `exit` again.** This holds whether the halter's own exit
-   started the shutdown or the orchestrator did. The deadline starts once.
-9. **The “already halting” line carries the later failure and where it happened.**
-10. **Halters share the process's state.** Two standard halters built separately, one of them `system`: a halt
-    through the second after a halt through the first is “already halting”, with no second exit or deadline.
+8. **A halt during a shutdown starts the deadline and returns.** With an `exit` that parks, as the JDK's does during
+   a shutdown, `halt` still returns at once, and the deadline starts once.
+9. **The first later failure of each class is logged in full; the rest are counted.** Several later failures of two
+   classes give two full lines, with their failures and where they happened, and a summary line counting the rest.
+10. **Halters built on one state act once between them.** Two standard halters sharing one fresh `HaltingState`: a
+    halt through the second after a halt through the first is “already halting”, with no second exit or deadline.
+11. **`system` and `fromEnvironment` use the process instance.** Checked by identity, without halting.
 
 The failure policy's tests for decision 4 are listed with it.
 
@@ -338,8 +361,8 @@ The precondition's pinning tests are listed in its table.
    keep-alive connections that are already open keep being served during the 5-second window. No 503 is sent.
 4. **The health endpoint.** It's a second `HttpApi`, given the same halter, so its fatal failures halt the process
    too. It stops during the shutdown like the rest, and the orchestrator sees the process go.
-5. **A second fatal failure during the shutdown** is logged as “already halting”. It starts no second deadline and no
-   second exit (decision 2, test 6).
+5. **A second fatal failure during the shutdown** is recorded as “already halting”: in full if it's the first of its
+   class, counted otherwise. It starts no second deadline and no second exit (decision 2, tests 6 and 9).
 6. **What the wrapper can't see.** These stay as they are today:
    1. failures on Jetty's own threads outside a request (the acceptor, the selector);
    2. failures in Jetty's error handler, which Jetty calls after the wrapper has rethrown. One is worth heading off: K5's
@@ -352,19 +375,22 @@ The precondition's pinning tests are listed in its table.
    5. failures a third-party library swallows;
    6. a fatal failure inside a wrapper a library defines (decision 4 follows only the JDK's four).
 7. **Logging.** Jetty logs the failure at warning level. The halter logs it again at error level, naming the request,
-   and logs any later one as “already halting”. I'd keep both: Jetty's line belongs to the request, and the halter's
+   and records any later one as “already halting”. I'd keep both: Jetty's line belongs to the request, and the halter's
    says why the process stopped.
 
 ### Rollout
 
 1. **swissknife**, its own change, which can land before the services' step:
    - the failure policy (`isFatal` public, and the transport wrappers of decision 4);
-   - `ProcessHalter` (the interface, the process-wide state shared by `system`, acting once, the circumstances,
-     knowing about a shutdown in progress);
+   - `ProcessHalter` (the interface, the `HaltingState` passed in, with one process instance shared by `system` and
+     `fromEnvironment`, acting once, the circumstances, the bounded “already halting” record);
+   - the failure policy's README, for the messaging path's change;
    - the `HttpApi` wrapper with its required input, and `HealthHttpDrivingAdapter.create`;
-   - the `ReasonName` cap;
+   - the `ReasonName` cap, and Yauaa's maximum User-Agent length set explicitly;
    - the precondition tests that belong to swissknife;
    - K5's body built when the server is built.
+   The F1 line and its test belong to the Pulsar internals module, which is in flight. Whichever of the two lands
+   second adds them.
 2. **pillar:** `EndpointHttpDrivingAdapter.create`, and the gateway's JWT reading confirmed, capped if needed, and
    pinned.
 3. **The services:** the starters, the factories, the module factories that run processors, and the in-process tests'
