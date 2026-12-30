@@ -1,7 +1,7 @@
 # K6: a fatal failure while serving a request halts the process
 
-> **In short:** today a fatal failure (out of memory, a class that can't link) inside an HTTP request is caught and
-> logged by Jetty, and the service keeps serving in a state nobody can trust. I'd suggest an outermost Jetty handler
+> **In short:** today a fatal failure other than running out of memory (a class that can't link, a stack overflow)
+> inside an HTTP request is caught and logged by Jetty, and the service keeps serving in a state nobody can trust. I'd suggest an outermost Jetty handler
 > that hands such a failure to the service's `ProcessHalter`, as the message processors already do, and lets Jetty
 > answer the request as it does now. Two decisions are asked of the owner, at the end of this page.
 
@@ -16,9 +16,12 @@ broad catch passes it on and the process is meant to halt. The message processor
    `catch (Throwable t) { request._callback.failed(t); }`), logs it at warning level in `Response.writeError`, answers
    500, and goes on serving.
 
-So a `NoClassDefFoundError` from a half-deployed jar, or an `OutOfMemoryError`, leaves a process that answers some
-requests and fails others, while its health check still says it's ready. A restart would put it right; nothing asks
-for one.
+A real out-of-memory already ends the process: both services' images run with `-XX:+ExitOnOutOfMemoryError` (the
+`jvmFlags` in each starter's `build.gradle.kts`, the migrator's too), so the JVM exits at once, without its shutdown
+hooks. Every other fatal failure keeps serving: a `NoClassDefFoundError` from a half-deployed jar, an
+`ExceptionInInitializerError`, a `StackOverflowError`, or another `VirtualMachineError`. Each leaves a process that
+answers some requests and fails others, while its health check still says it's ready. A restart would put it right;
+nothing asks for one.
 
 ## The idea
 
@@ -85,7 +88,9 @@ Every one of these reads as `may-have-applied` or as a failed connection. A clie
 
 ### Which failures count
 
-The failure policy's own list, unchanged:
+The failure policy's own list, unchanged. A JVM-raised `OutOfMemoryError` never reaches the wrapper in our services, since
+`-XX:+ExitOnOutOfMemoryError` ends the process where it's thrown; the wrapper still covers one thrown by code, and any
+service run without that flag.
 
 1. `VirtualMachineError`: `OutOfMemoryError`, `StackOverflowError`, `InternalError`, `UnknownError`.
 2. `LinkageError`: `NoClassDefFoundError`, `ExceptionInInitializerError`, `UnsatisfiedLinkError`,
@@ -104,7 +109,7 @@ as K5's tests do.
 1. An endpoint throwing `NoClassDefFoundError`: the halt is called once, with that failure, and the client gets the
    fixed 500 body.
 2. An endpoint throwing an exception: no halt, and the same 500 from `catchAndLogErrors`.
-3. A response whose body throws `OutOfMemoryError` after it's committed: the halt is still called (the case the error
+3. A response whose body throws a `StackOverflowError` after it's committed: the halt is still called (the case the error
    handler alone would miss).
 4. A fatal failure in a filter before routing (in `RequestBodySizeLimit`'s place): the halt is called.
 5. Halting doesn't hold the request thread: the response arrives while a recording halter's `exit` blocks.
@@ -119,8 +124,7 @@ as K5's tests do.
    apply. Whatever runs past the halter's grace period (30 seconds by default) is cut by the forced halt. Their clients
    see `may-have-applied` or a reset, never a false refusal.
 3. **New requests during the shutdown.** Jetty stops accepting them: the connector closes, or a request that gets in is
-   answered 503 (not verified for Jetty 12.1's graceful stop). Under K5 a 503 has no body; a declared `http.server-busy`
-   reason, if K-a ever adds one, would fit it.
+   answered 503 (not verified for Jetty 12.1's graceful stop).
 4. **The health endpoint.** It's a second `HttpApi`, wired the same way, so it halts on its own fatal failures too. It
    stops during the shutdown like the rest, and the orchestrator sees the process go.
 5. **A second fatal failure during the shutdown** still calls `halt`. The first deadline forces the stop whatever the
@@ -129,6 +133,13 @@ as K5's tests do.
    handler launches and doesn't await, and failures a third-party library swallows. These stay as they are today.
 7. **Logging:** Jetty logs the failure at warning level, and `ProcessHalter` logs it again at error level as it halts.
    I'd keep both, since the first says which request failed and the second says why the process stopped.
+
+### A related point, outside K6
+
+Jetty's graceful-shutdown 503 carries no body under K5, so a client reads it as `about:blank`, `may-have-applied`,
+although the request never reached a handler and nothing applied. That holds for every graceful stop, not only one a
+halt starts. A declared reason for it (an `Unavailable` case with effect `not-applied`, or K-a's `http.server-busy` if
+that goes ahead) would let clients retry it safely. It'd be its own change.
 
 ## Appendix B: alternatives considered
 
