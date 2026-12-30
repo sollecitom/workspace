@@ -184,4 +184,5 @@ Found by J10's reviewer; already on main before J10.
    `onFailure {}`, which discards a failure just as silently.
 2. **What I'd do.** A rule in `verifyFailurePolicy` refusing an empty failure handler, with deliberate discards
    written as `val _ = …` and a comment, as J10's fixes already are.
-3. **Why it can wait.** J10's trial found no empty handler left in any repository; the rule keeps new ones out.
+3. **Why it can wait.** It's a gap in a check, not a defect found in the code; how many empty handlers exist today
+   isn't known, since no check looks for them yet.
