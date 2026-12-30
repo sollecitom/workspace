@@ -101,7 +101,9 @@ J9 is held to land as J10's first step, and J10 waits on F's steps 6 to 9, so it
    2. once such a module gains a class, the comparison runs and fails on the missing record, naming the update task, so
       code can't slip in unrecorded;
    3. a recorded module that loses all its classes still runs the comparison, which fails because its whole API is
-      gone; accepting that deletes the record.
+      gone; accepting that deletes the record;
+   4. a class-less jar with any record fails, naming `updateApiRecords`, whatever the record holds, even when it's
+      empty. So an empty record written by a module's own `updateKotlinAbi` can't be committed and pass.
 
 ### Bootstrap: the folder condition
 
@@ -115,7 +117,9 @@ J9 is held to land as J10's first step, and J10 waits on F's steps 6 to 9, so it
 
 ### Root tasks (`publish-if-changed-conventions`)
 
-1. **`updateApiRecords`** is the only way records are accepted, and the only task the docs and failure messages name.
+1. **`updateApiRecords`** is the only way records are accepted, and the only task the docs and our failure messages
+   name. The Kotlin plugin's own comparison failure names the module's `updateKotlinAbi`, and its text can't be
+   changed, so the docs say that isn't how a change is accepted.
    For each published module it runs `updateKotlinAbi` when the jar holds a class, and deletes the module's record when
    it holds none, so no empty record is ever committed. It creates the folder on first use, deletes orphaned records,
    and writes `api-records/kotlin-version`. Running a module's `updateKotlinAbi` alone isn't supported: it leaves
@@ -205,7 +209,9 @@ It can't see these source breaks:
    1. a published module whose jar holds only resources (and a `module-info.class`) passes, and `updateApiRecords`
       and `writeApiRecords` write no record for it;
    2. once it gains a class, it fails, naming the missing record;
-   3. a recorded module that loses all its classes fails, and `updateApiRecords` deletes its record.
+   3. a recorded module that loses all its classes fails, and `updateApiRecords` deletes its record; accepting it
+      through the module's `updateKotlinAbi` instead, which writes an empty record, still fails, naming
+      `updateApiRecords`.
 7. The record sits at the root path that mirrors the module's.
 8. What the record pins:
    1. an `internal` declaration stays out, and an `@PublishedApi internal` one stays in;
