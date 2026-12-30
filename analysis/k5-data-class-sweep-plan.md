@@ -70,6 +70,56 @@ classes on its own branch. K6's and Pulsar's join the batch for their module, so
 5. **Each batch's review** checks that equality is unchanged: the module's existing tests compare these values, and
    the review reads each hand-written `equals` against the old property list.
 
+### Before batch 1: how a property is added without breaking callers
+
+A plain class doesn't settle rule 7 by itself. Its public constructor takes every property, so adding one changes the
+constructor's signature and breaks every compiled caller that constructs the type, exactly as with a data class
+(API records review, 30 December 2026). The sweep's design must choose one of these before batch 1, and say how the
+choice itself is staged:
+
+| Option | How a property is added later | Staging the change now |
+|---|---|---|
+| 1. Keep the public constructor, and keep the old one when adding (recommended) | the new property comes with a default, and the previous constructor stays as a secondary one delegating to the new, so its JVM signature remains. The API records flag a removed constructor, so forgetting it fails the build | nothing to stage: the batches keep today's constructors, and callers keep calling them. The rule goes in the convention guide and in rule 7's text |
+| 2. Companion factories, with an internal or private constructor | a factory gains an overload, or a parameter with a default plus `@JvmOverloads` | every caller that constructs a converted type moves to the factory in the same batch that hides the constructor. Tests construct these types widely, so each batch grows, or it's split in two (add factories and move callers, then hide constructors) |
+| 3. Builders | a builder gains a setter | as option 2, and heavier for small values |
+
+**Decided: option 1, with the hidden-constructor rule** (lead's decision, after the API records review, 30 December
+2026). Many constructors already have default parameters (`Pagination.Arguments` has `continuationToken = null`),
+and old callers that omitted such an argument link to the compiler's synthetic constructor
+(`<init>(int, String, int, DefaultConstructorMarker)`). So:
+
+1. **When a property is added, the old constructor stays with its defaults,** marked
+   `@Deprecated(level = DeprecationLevel.HIDDEN)`, and delegates to the new primary constructor, passing the new
+   property's default. The default is named once, as a private `val` in the companion (`const` where the type
+   allows), and both constructors use it; a class without a companion gets a `private companion object`, so the
+   record gains no public `Companion`. So old compiled callers and new source callers can't get different values.
+   Overload resolution doesn't see hidden declarations, so Kotlin calls resolve to the new primary constructor with
+   no ambiguity. The old JVM signatures stay for compiled callers, including its synthetic defaults
+   constructor, `<init>(…, int, DefaultConstructorMarker)`. Dropping the defaults instead would remove that synthetic
+   constructor (a binary break), and keeping a visible one would make calls that omit arguments ambiguous (a compile
+   error).
+2. **The new property goes last, with a default,** so every existing call, positional or named, still compiles
+   against the new primary constructor. A property with no sensible default for old callers can't be added this way:
+   it's a breaking change, and needs its own decision.
+3. **A test per added property** calls the constructor without the new argument, positionally and with named
+   arguments, so a call that stops compiling fails the build.
+4. **The API records enforce the binary half:** they flag a removed constructor. Hidden declarations compile as
+   synthetic, so the API records' functional test 8.7 confirms that a hidden constructor and its synthetic defaults
+   constructor still appear in the record. That test lands before batch 1.
+5. **If test 8.7 shows the record drops them** (lead's decision): the records can't enforce this rule, so the types
+   that gain properties use companion factories with a private constructor (option 2) instead of hidden
+   constructors.
+6. **What only the source record catches:** reordering or renaming a kept constructor's parameters keeps its JVM
+   signature when the types match, so the binary record misses it, while callers using named arguments or positional
+   source break. Only the source record (the API records design's step 3) catches that.
+7. **The trade-off, stated in the convention guide:** each added property leaves one hidden constructor in the class
+   for good. That's how compatibility is kept, not a deprecation cycle: they're never removed.
+
+Why option 1. It costs nothing now. It keeps the types' construction as readable as today. And the API
+records make the one rule it depends on, never removing a constructor, a build failure rather than a review point.
+Option 2 suits types whose construction should be validated or hidden anyway, and can be chosen for those one at a
+time.
+
 ## Order and how the batches rebase
 
 1. **Batches 1 to 5 can start now.** They touch only files that K6, Pulsar and K9 don't change. K6 changes
