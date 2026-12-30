@@ -50,7 +50,7 @@
 
 Breaking changes land in swissknife’s Pulsar modules, in `messaging-domain` (`Topic`, `Topic.Partition`, the partition-assignment types and the producer failure) and in `json-parsing` (`JsonParsing.Malformed`). Every user is updated in the same batch.
 
-**Asked of the owner** (section 4): whether 1,000 stays the default receive queue, given the longer pause when a segment moves or splits (section 3.2, item 4.4). No queue size matches v4 on every axis: 1,000 matches its throughput and memory, a smaller queue shortens the pause and loses throughput. The design keeps 1,000 until the owner decides.
+**Asked of the owner** (section 4): whether 1,000 stays the default receive queue, given the longer pause when a segment moves or splits (section 3.2, item 4.4). No queue size matches v4 on every axis: 1,000 matches its throughput and memory, a smaller queue shortens the pause and loses throughput. Measured with a 10 ms handler, as upper bounds: a pause of 1.6 seconds at a queue of 100 and 12.7 seconds at 1,000. The design keeps 1,000 until the owner decides.
 
 ---
 
@@ -630,7 +630,7 @@ The owner’s rule for this design: nothing is deleted or changed unless it’s 
 7. Results stay Kotlin flows (section 3.14, row 28).
 8. The upstream issue is posted as apache/pulsar#29836, with a reply clarifying that its problem is on the read side, and the follow-ups as apache/pulsar#29939 (section 9).
 
-**Asked of the owner:** whether 1,000 stays the default receive queue (section 3.2, item 4.4). It matches v4’s throughput and memory, but a segment that moves or splits waits about Q times the handler’s time for its old owner to handle what it prefetched, where v4 switched at once (without keeping order). The lead’s recommendation is to keep 1,000: the services’ handlers take milliseconds, so the pause is seconds; a service with slow handlers lowers its own queue. The alternative, a smaller default such as 100, shortens the pause tenfold and keeps 11% to 28% of the throughput at 1 ms each way. `PartitionedAwareMessageConsumer`’s flaw is fixed in step 8 by having `PartitionAssignmentChangesAwareMessageConsumer` extend it (section 3.11, item 2.6).
+**Asked of the owner:** whether 1,000 stays the default receive queue (section 3.2, item 4.4). It matches v4’s throughput and memory, but a segment that moves or splits waits about Q times the handler’s time for its old owner to handle what it prefetched, where v4 switched at once (without keeping order). Measured with a 10 ms handler, as upper bounds that include v5’s subscribe backoff: 1.6 seconds at a queue of 100 and 12.7 seconds at 1,000 (section 3.2, item 4.4.5). The lead’s recommendation is to keep 1,000: the services’ handlers take milliseconds, so the pause is seconds; a service with slow handlers lowers its own queue. The alternative, a smaller default such as 100, shortens the pause tenfold and keeps 11% to 28% of the throughput at 1 ms each way. `PartitionedAwareMessageConsumer`’s flaw is fixed in step 8 by having `PartitionAssignmentChangesAwareMessageConsumer` extend it (section 3.11, item 2.6).
 
 **Decided within the design, unless you object:**
 
