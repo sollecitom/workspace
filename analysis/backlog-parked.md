@@ -95,6 +95,32 @@
    4,096 MB); `Topic` repeated in element's specifications; test consumers stopped only on success; no deterministic
    test of the ordered hand-over; modulith's account event processor not wired (a TODO on main).
 
+## J5: the event processor's halting (pillar `MessagingEventProcessor`)
+
+Found by J5's reviewers, all already on pillar main before J5.
+
+1. **Reliability gap, reported to the owner: a message source that ends stops processing silently.**
+   1. **Problem.** If the message flow completes normally (a consumer closed under the processor, say), the
+      processor's coroutine ends with no halt and no log. The instance stops consuming while it still looks healthy,
+      since readiness doesn't read the processor.
+   2. **What I'd do.** Treat a flow that completes outside a stop as the processor being unable to go on: halt with a
+      failure saying the message source ended (or at least log it at error level), with a test of a finite flow.
+   3. **Why.** A silent stop is the worst outcome for a consumer: messages pile up and nothing shows it.
+2. **The halt is logged before it starts.**
+   1. **Problem.** `halt` logs the failure, then calls `onFatalFailure`. If the log write blocks (a full stdout pipe,
+      the case `ProcessHalter`'s deadline guards against), the halt never starts.
+   2. **What I'd do.** Call `onFatalFailure` first and log afterwards, or log in a `finally`, or drop this log line,
+      since the halter logs the same failure itself.
+   3. **Why.** The halt must not depend on the log working; J2 already orders `ProcessHalter.halt` that way.
+3. **A cleanup in the retry loop can replace a fatal failure in flight.**
+   1. **Problem.** `retryingInPlace`'s `finally { if (failures > 0) processingEnded() }` replaces a fatal failure
+      already propagating when `processingEnded()` throws after a retry. While stopping, the replacement isn't fatal,
+      so the last resort reads it as the stop's cancellation and nothing halts; while running, the processor halts
+      with the wrong failure.
+   2. **What I'd do.** Run that call so its failure is suppressed onto the one in flight (`rethrowingAfter`, or
+      `addSuppressedFailureOf`), with a test of a throwing `processingEnded()` after a fatal failure.
+   3. **Why.** A fatal failure must always reach the halt as itself.
+
 ## Dropped, kept for the record
 
 1. **K5, the data-class sweep.** The owner: the data-class rule belongs to another project, not these Kotlin
