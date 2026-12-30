@@ -13,9 +13,7 @@ Rules about how I write docs and status reports are in
 1. **Every correction is a principle.** A remark on one instance (a TODO, a review comment, a question like “why
    parameters?”) is generalised into the rule behind it, then:
    1. stated beyond the instance;
-   2. proposed to me in chat and, once I confirm it, written where it governs (these principles, or the project's
-      own principles doc when it applies to that project only), with a build check wherever a machine can
-      enforce it;
+   2. written where it governs (the project's principles doc), with a build check wherever a machine can enforce it;
    3. swept across the whole codebase, every other instance fixed in the same batch;
    4. put into every agent brief as the principle, not the instance;
    5. applied to all new work from then on.
@@ -108,12 +106,8 @@ Rules about how I write docs and status reports are in
     round fixing their findings is confirmed by the reviewer whose findings it fixes, and the other looks again only
     if the round changes the model's shape, adds an owner or special case, or changes what a client sees. Code that
     decodes bytes from outside the process (network, files, other tenants) also gets one review against hostile input
-    before it lands, beside its correctness review: a decoder's mistakes are an attacker's tools. A change that adds a
-    rule (an early exit, a refusal, an ordering or a queue) is reviewed for what the rule skips or blocks: each existing
-    rule it now runs before, and each resource its waiters hold that others could use, each with a test combining
-    them; reviews of the rule alone pass changes that break its neighbours. Reviewers mark each
-    finding as introduced by the change or already there, and before a finding holds a push that mark is checked
-    against the change's diff (is the code it names in the diff at all?), never taken from a summary. Only what the change introduces or makes worse blocks its
+    before it lands, beside its correctness review: a decoder's mistakes are an attacker's tools. Reviewers mark each
+    finding as introduced by the change or already there. Only what the change introduces or makes worse blocks its
     push, and a new test that can fail but could be sharper is tightened in the next change; a defect already on main
     becomes its own follow-up, so a strictly better head never waits on old bugs. When a mechanism fails review a
     third time, stop patching: first ask whether the product needs it at all, or whether a need only the tooling has
@@ -130,10 +124,8 @@ Rules about how I write docs and status reports are in
 
 16. **Push often, and push only what was tested.** Split long work into batches that each end green, and push each
     one's tested commit as soon as its final check passes; I review from the remote, often overnight, and unpushed
-    work is work I can't see. A squash or rebuilt commit is pushed only when its tested source already contains
-    everything on main (checked by ancestry, never inferred from “remerged”), since a tree tested without a commit on
-    main silently reverts it; a check after each push looks for files put back as they were before a recent commit.
-    Push the exact tested commit by its hash (`git push origin 5962d737d:refs/heads/main`), never a bare `git push`, which can publish an untested local branch.
+    work is work I can't see. Push the exact tested commit by its hash
+    (`git push origin 5962d737d:refs/heads/main`), never a bare `git push`, which can publish an untested local branch.
     Agents never push; the lead does. Don't report push state to me unless pushing failed or hasn't happened in a long
     while.
 
@@ -153,21 +145,15 @@ Rules about how I write docs and status reports are in
     (failing test, fix, review, landing, or parked with a handoff) before taking the next, with one job in flight at a
     time. While its job runs, the stream prepares its next step somewhere else (a sibling worktree, never the one whose
     job is running); if the next step depends on the result, it prepares the item after. New findings join a backlog
-    list; they don't get a new agent, and they don't grow a running job either: a running job's brief changes only to
-    correct its own scope, while work beyond it becomes its own job, queued behind the running one. A brief that grows
-    mid-job outruns its agent and comes back half done. Priority is set when picking which item gets a stream: regressions and anything
-    worse than the bar first. A queue of jobs nobody will read is the bottleneck, not a plan. Each status pass sweeps for work stalled with nobody
-    watching it, and acts on each hit in the same pass: a change with every confirm in but no landing run, a dependency that
-    can't hold before what it guards, a held review with no fix round, a delivery with no review. An idle slot is never
+    list; they don't get a new agent. Priority is set when picking which item gets a stream: regressions and anything
+    worse than the bar first. A queue of jobs nobody will read is the bottleneck, not a plan. An idle slot is never
     the resting state: when every queued job waits on something only I can give, slots take independent work from the
     backlog (quality items, design notes, measurements), and a lead whose agents have all finished schedules its own
     next check instead of waiting to be woken.
 
 20. **Clean up as you go.** When a change lands, remove its worktree and every scratch worktree tied to it (after
     checking it's clean, its notes are kept elsewhere, and no queued job still points at it). Agents remove a scratch
-    copy once the evidence it produced is recorded. Never force a removal: when the tool refuses, the copy still holds
-    something, so keep what the records point to (logs included) and then remove it. Watch free disk space at each
-    status pass. A full disk breaks tests
+    copy once the evidence it produced is recorded. Watch free disk space at each status pass. A full disk breaks tests
     and costs reruns, and leaving cleanup for later pushes the job onto me.
 
 21. **Never undo others' work.** Other sessions and agents may be editing the same tree: read what they're editing

@@ -29,8 +29,8 @@ language I use most, but each rule is stated for what it means in any language.
 
 These come up in every session. Each lives in [working-together.md](working-together.md).
 
-1. **Every correction is a principle:** generalise it, propose it to me, write it where it governs once I confirm,
-   sweep every other instance now, and apply it to all new work.
+1. **Every correction is a principle:** generalise it, write it where it governs, sweep every other instance now,
+   and apply it to all new work.
 2. **Reply first, then work;** long work runs in background agents, so my questions never pause it.
 3. **Requests word for word:** before calling anything done, re-read what I asked, exactly as written.
 4. **Verify once, at the end** of a batch of low-risk changes, and share only what passed.
