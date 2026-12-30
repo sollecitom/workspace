@@ -186,6 +186,216 @@ build logic that changes what the images hold, and licence policy.
     2. Why: it changes what every client sees on every refusal; the catalogue’s schemas
        (/Users/msollecito/coding/workspace/acme-schema-catalogue) and both services’ `api.yaml` follow it.
 
+## Tests to review
+
+Ranked the same way: the tests that carry the most behaviour come first, the Pulsar ones at the top. For each test:
+what it proves, and what to check as you read it. “Weak” means the test checks that something happened, not what
+came of it.
+
+1. /Users/msollecito/coding/workspace/swissknife/modules/pulsar/messaging/adapter/src/test/kotlin/sollecitom/libs/swissknife/pulsar/messaging/adapter/PulsarStreamConsumerTests.kt
+   1. Proves, against a real broker: a split drains the parent before its children, each in order; with more
+      consumers than segments, one consumer holds a segment, and on a stop the next one resumes at the first
+      unacknowledged message, in order; a skip held as a segment’s last message holds back the children and the move
+      until it’s acknowledged; dedup loses no message when 65 segments are held; the receive queue reaches the broker as
+      permits; a `receive()` that timed out while retrying a decode hands that message over next and doesn’t
+      acknowledge it; a corrupt message never acknowledges messages handed over before it.
+   2. Check: the hand-over and moved-segment cases wait for `backlog(...) == 0` before asserting, which is what proves
+      acknowledgements (skips included) reached the broker. The receive-queue case reads `grantedPermits` from the
+      broker; the case above it reads the queue back through the same internals that set it, so only the broker read is
+      independent.
+   3. Weak:
+      1. “an undecodable message is skipped, and the next one is handed over” asserts only the next value. It doesn’t
+         show the skip was acknowledged; the moved-segment case’s backlog check is what covers that.
+      2. The ordered consumer has a split case but no merge case; merges are tested only through the
+         assignment-aware consumer’s events (item 6).
+      3. No case forces the ordered hand-over deterministically under load; this is parked in F2.
+      4. The `collectAcknowledging` helper drops any non-fatal failure, a failing `acknowledge()` included. Cases
+         without a backlog check would miss a failing acknowledgement (parked, J10 follow-ups).
+2. /Users/msollecito/coding/workspace/swissknife/modules/pulsar/messaging/adapter/src/test/kotlin/sollecitom/libs/swissknife/pulsar/messaging/adapter/consumer/TopicAcknowledgementsTests.kt
+   1. Proves: a vector never names a position not yet consumed; a skip after an unacknowledged message is held until
+      that message is acknowledged; an acknowledgement that failed to send is planned again and releases nothing; a
+      segment leaves the vectors once its latest position is acknowledged.
+   2. Check: each case asserts the exact vectors planned, not only that a plan exists. This is the unit proof of
+      “a skip never acknowledges past a message still being handled”.
+3. /Users/msollecito/coding/workspace/swissknife/modules/pulsar/messaging/adapter/src/test/kotlin/sollecitom/libs/swissknife/pulsar/messaging/adapter/PulsarProducerTests.kt
+   1. Proves: a value of exactly the size limit is published, one byte over is refused as too large and not
+      published, the limit applies before compression, a value under ours but over the broker’s limit is refused, a full
+      memory limit fails at once, and a closed producer and a missing topic are typed refusals.
+   2. Check: each refusal case asserts the refusal’s type and its `effect`, `NotPublished`.
+   3. Weak: “not published” is read from the failure’s own declared `effect`, not by reading the topic, so a value
+      refused but still written would pass. A consumer read after each refusal would prove it.
+4. /Users/msollecito/coding/workspace/swissknife/modules/pulsar/messaging/adapter/src/test/kotlin/sollecitom/libs/swissknife/pulsar/messaging/adapter/decoding/PulsarDecodeFailureTests.kt
+   and /Users/msollecito/coding/workspace/swissknife/modules/pulsar/messaging/adapter/src/test/kotlin/sollecitom/libs/swissknife/pulsar/messaging/adapter/decoding/PulsarDecodingBrokerTests.kt
+   1. Proves: every row of the decode table has a case; corrupt bytes skip, while failures that more resources or a
+      fix could decode retry; a failure with a Pulsar client exception in its chain, or without stack frames, is never
+      skipped. The broker file produces each row’s real bytes (truncated, bad varint, union index out of range, missing
+      writer schema) through Pulsar.
+   2. Check: the unit file builds its failures by hand with invented stack frames (`thrownAt`). It proves the
+      classifier, not that Pulsar or Avro throw those shapes; the broker file and the fuzz tests tie the table to real
+      shapes. Read which rows have a broker case and which only have a hand-built one.
+5. /Users/msollecito/coding/workspace/swissknife/modules/pulsar/messaging/adapter/src/test/kotlin/sollecitom/libs/swissknife/pulsar/messaging/adapter/decoding/AvroDecodeFuzzingTests.kt
+   and /Users/msollecito/coding/workspace/swissknife/modules/pulsar/messaging/adapter/src/test/kotlin/sollecitom/libs/swissknife/pulsar/messaging/adapter/decoding/JsonDecodeFuzzingTests.kt
+   1. Proves: no decode outcome over random inputs falls outside the table, and an input skipped in one reader mode
+      is skipped in the other and on a larger stack.
+   2. Check: the seed is reported on failure.
+   3. Weak by design: these prove consistency (no unmatched outcome, the same verdict everywhere), not that any skip
+      is right. They don’t replace item 4.
+6. /Users/msollecito/coding/workspace/swissknife/modules/pulsar/messaging/adapter/src/test/kotlin/sollecitom/libs/swissknife/pulsar/messaging/adapter/PulsarPartitionAssignmentAwareConsumerTests.kt
+   and /Users/msollecito/coding/workspace/swissknife/modules/pulsar/messaging/adapter/src/test/kotlin/sollecitom/libs/swissknife/pulsar/messaging/adapter/PulsarPartitionAssignmentAwareSharedSegmentTests.kt
+   1. Proves, against a broker: each partition is assigned before its first message; a moved segment is unassigned
+      only once its last message is acknowledged; a split unassigns the parent and assigns each child before its first
+      message, and a merge does the same for both parents; a stopped consumer unassigns what it held; a consumer given
+      only a share of a segment closes and fails readiness.
+   2. Check: the assertions are on the order of events against messages (assigned before the first message,
+      unassigned after the last acknowledgement), not only on the set of events.
+7. /Users/msollecito/coding/workspace/swissknife/modules/pulsar/messaging/adapter/src/test/kotlin/sollecitom/libs/swissknife/pulsar/messaging/adapter/consumer/PartitionAssignmentsTests.kt
+   1. Proves the locking: once stopped, a message is refused rather than handed over after its partition was
+      unassigned; events are emitted outside the lock, in the order the steps ran.
+   2. Check: the “outside the lock” case needs a second thread that would deadlock if the lock were held; confirm it
+      would.
+8. /Users/msollecito/coding/workspace/swissknife/modules/pulsar/messaging/adapter/src/test/kotlin/sollecitom/libs/swissknife/pulsar/messaging/adapter/consumer/ConsumerHealthTests.kt
+   and /Users/msollecito/coding/workspace/swissknife/modules/pulsar/messaging/adapter/src/test/kotlin/sollecitom/libs/swissknife/pulsar/messaging/adapter/consumer/ConsumerFatalFailureTests.kt
+   1. Proves: a subscribe refused as busy, for hours, never fails readiness; a stopped consumer isn’t ready; a retried
+      message shows in the detail, escaped, with readiness staying green; a fatal failure while subscribing closes the
+      consumer, so `receive()` throws it.
+   2. Check: “stays ready” cases assert readiness itself, not just the absence of an exception.
+9. /Users/msollecito/coding/workspace/swissknife/modules/pulsar/messaging/adapter/src/test/kotlin/sollecitom/libs/swissknife/pulsar/messaging/adapter/PulsarSchemaFetchRetryTests.kt
+   1. Proves: a message whose writer schema couldn’t be fetched decodes once the broker is back (retried, not
+      skipped).
+   2. Check: it asserts the message’s value arrives after recovery, which is the outcome that separates a retry from a
+      skip.
+10. /Users/msollecito/coding/workspace/swissknife/modules/pulsar/test/utils/src/main/kotlin/sollecitom/libs/swissknife/pulsar/test/utils/PulsarClientInternalsSpecification.kt
+    1. Proves without a broker that every internal the internals module reaches still exists in this Pulsar version.
+       It runs in swissknife, pillar and each service’s starter.
+    2. Check: it covers each reach the internals module makes (receive queue, acknowledgement vector, positions,
+       assignment listener); a reach missing here fails only in production.
+11. /Users/msollecito/coding/workspace/pillar/modules/messaging/implementation/src/test/kotlin/sollecitom/libs/pillar/messaging/implementation/event/processing/MessagingEventProcessorTests.kt
+    1. Proves: a failing handler is retried in place, with doubling delays, before the next message; a fatal failure
+       from reading a value, from a handler, from the source, or carried in a JDK wrapper during a stop halts the
+       processor with that failure; an unhandled type is acknowledged without reading its value; a logged type header
+       can’t forge a line.
+    2. Check: the handler-retry case asserts the exact attempts and the virtual time (strong). The halt cases assert
+       the failure the halter got is the original, not a wrapper.
+    3. Weak:
+       1. The four “… is retried in place without halting or acknowledging it” cases (no event type, unparseable type,
+          unknown version, mismatched type) assert not halted, not acknowledged and the next message not processed.
+          They don’t count retries, and they don’t show that the message goes through once it becomes readable, so a
+          processor that stalled after one attempt would pass. The value-readable-later case shows recovery for
+          values only.
+       2. “processing events by reacting / ignoring them” assert only that messages were acknowledged, not what the
+          handler received (the dispatch case covers routing).
+12. /Users/msollecito/coding/workspace/pillar/modules/messaging/pulsar/avro/src/test/kotlin/sollecitom/libs/pillar/messaging/pulsar/avro/PulsarEventProcessorDecodeRetryTests.kt
+    and /Users/msollecito/coding/workspace/pillar/modules/messaging/pulsar/avro/src/test/kotlin/sollecitom/libs/pillar/messaging/pulsar/avro/PulsarFactoryDefaultsTests.kt
+    1. Proves, with a broker paused or its connection dropped during the first schema fetch: the event is delayed,
+       not skipped, and the processor doesn’t halt. Also proves pillar’s new defaults: a new subscription starts from
+       the earliest message, and a producer doesn’t chunk.
+    2. Check: the defaults file is the one place the earliest-message behaviour change is pinned; read it as the
+       contract for callers.
+13. /Users/msollecito/coding/workspace/swissknife/modules/kotlin/failure-policy/src/test/kotlin/sollecitom/libs/swissknife/kotlin/failure/policy/SuspendRethrowingAfterTests.kt
+    1. Proves `suspendRethrowingAfter` (J10, the transaction rollback’s form): a fatal cleanup failure is thrown,
+       unwrapped, with the block’s failure suppressed onto it; a caller’s cancellation is left untouched by a failing
+       cleanup, a shared parent’s included; an interruption from a cleanup leaves the thread’s flag alone.
+    2. Check: the cancellation cases assert the exact exception instance that propagates (`isSameInstanceAs`), not
+       only its type.
+14. /Users/msollecito/coding/workspace/swissknife/modules/kotlin/failure-policy/src/test/kotlin/sollecitom/libs/swissknife/kotlin/failure/policy/FatalFailuresTests.kt
+    1. Proves `isFatal` and its JDK transport wrappers: a wrapper of a wrapper carrying a fatal failure is fatal; a
+       library’s own wrapper isn’t; a looping chain and an unreadable cause end the walk; many callers unwrapping at
+       once suppress only one wrapper.
+    2. Check: which wrappers count as transport wrappers is the policy’s biggest judgement call; the parameterised
+       list is where it’s stated.
+15. /Users/msollecito/coding/workspace/swissknife/modules/kotlin/failure-policy/src/test/kotlin/sollecitom/libs/swissknife/kotlin/failure/policy/SuspendCatchingFailuresTests.kt
+    and /Users/msollecito/coding/workspace/swissknife/modules/kotlin/failure-policy/src/test/kotlin/sollecitom/libs/swissknife/kotlin/failure/policy/RethrowingAfterTests.kt
+    1. Proves: a timeout inside the block is a failure while the caller’s own cancellation propagates; out of memory
+       and a class that can’t link are rethrown; an interruption is kept.
+    2. Pins a known gap: `RethrowingAfterTests`’ “a cleanup that fails fatally” asserts that an `OutOfMemoryError` from
+       the cleanup is suppressed onto a non-fatal failure, which is the behaviour backlog-parked.md calls a defect (J10
+       section). If that item is picked up, this test changes with it.
+16. /Users/msollecito/coding/workspace/swissknife/modules/sql/postgres/access/src/test/kotlin/sollecitom/libs/swissknife/sql/postgres/access/SqlTransactionTests.kt
+    1. Proves: a nested call joins the outer transaction, and joining with a stricter definition is refused; a
+       rollback over a broken connection; a stream lives only inside its transaction; writing while collecting a
+       stream; a held connection refuses calls after its scope ended.
+    2. Check: each case asserts the rows left in the table, which is the real outcome.
+    3. Weak: “writing through a second client inside the first client’s transaction, which rolls back” and “using a
+       transaction from a coroutine outside its context” assert the attempt only `isFailure()`. A rollback failure
+       replacing the action’s own failure would still pass (listed in backlog-parked.md, J10 follow-ups).
+17. /Users/msollecito/coding/workspace/swissknife/modules/sql/postgres/access/src/test/kotlin/sollecitom/libs/swissknife/sql/postgres/access/SqlCancellationTests.kt
+    1. Proves: 2,000 calls cancelled at random delays leave no server session and a full pool; long statements in a
+       bounded read, a stream, an update and a batch are cancelled on the server; a refused dispatcher task fails its
+       caller; commit and rollback after the executor shut down.
+    2. Check: the stress case asserts `sessionsOf(name) == 0` and that all 8 connections can be held afterwards. That
+       is the leak proof, so confirm it runs after every cancellation has settled.
+18. /Users/msollecito/coding/workspace/swissknife/modules/sql/postgres/connection/src/test/kotlin/sollecitom/libs/swissknife/sql/postgres/connection/UrlOptionsTests.kt
+    1. Proves: each refused URL option is refused, however spelt, and after a `#`; credentials in the URL’s user
+       information are refused; options the driver reads are honoured.
+    2. Check: the refused list matches `RefusedUrlOptions.kt`, and the refusal text never echoes a value.
+19. /Users/msollecito/coding/workspace/swissknife/modules/sql/postgres/migrator/flyway/src/test/kotlin/sollecitom/libs/swissknife/sql/postgres/migrator/flyway/PostgresFlywayMigratorTests.kt
+    and /Users/msollecito/coding/workspace/swissknife/modules/sql/migrator/flyway/src/test/kotlin/sollecitom/libs/swissknife/sql/migrator/flyway/FlywayDatabaseMigratorTests.kt
+    1. Proves: two migrators at once run the migrations once (`migrationRuns() == 1`); a migrator dying while holding
+       the lock lets the next one run; a misnamed file or a missing location fails; placeholders stay text; the lock
+       wait is bounded and cancellable; a database’s Flyway settings can’t switch our checks off.
+    2. Check: the concurrency cases use gates to force the interleaving instead of sleeping, so they’re deterministic.
+20. /Users/msollecito/coding/workspace/element-service-example/content/migrator/postgres/test/containerized/src/containerBasedServiceTest/kotlin/sollecitom/services/example/database/postgres/migrator/test/containerized/MigratorImageTests.kt
+    1. Proves, on the built migrator image: it migrates, a second run changes nothing, and a bad
+       `POSTGRES_CONNECTION_TIMEOUT` is refused before migrating.
+    2. Check: “changes nothing” asserts both exit codes and that Flyway’s history holds exactly version 1, so it
+       checks the history, not only the exit code.
+21. /Users/msollecito/coding/workspace/swissknife/modules/core/domain/src/test/kotlin/sollecitom/libs/swissknife/core/domain/lifecycle/ProcessHalterTests.kt
+    1. Proves: the halt exits non-zero from another thread; the deadline forces termination after the grace period
+       and starts before logging; logging that fails or blocks for good, an interrupted deadline, or a deadline thread
+       that can’t start still ends in a halt; concurrent fatal failures give one halt.
+    2. Check: the “blocks for good” cases really block the logger (not just delay it).
+22. /Users/msollecito/coding/workspace/swissknife/modules/web/api/utils/src/test/kotlin/sollecitom/libs/swissknife/web/api/utils/api/HttpApiFatalFailureTests.kt
+    1. Proves (K6): a fatal failure in an endpoint, a filter or while a body is copied halts, naming the method and
+       path without the query; an ordinary exception doesn’t halt; two at once give one halt; the halting handler is
+       outermost; bodies nested to the parsing and validation limits are read on a request thread without overflow.
+    2. Check: the endpoint case asserts status 500 and the halt; whether the body is the fixed `http.server-failed`
+       problem isn’t asserted here.
+23. /Users/msollecito/coding/workspace/swissknife/modules/json/utils/src/test/kotlin/sollecitom/libs/swissknife/json/utils/checker/BoundedSchemaNestingRuleTests.kt
+    and /Users/msollecito/coding/workspace/swissknife/modules/json/utils/src/test/kotlin/sollecitom/libs/swissknife/json/utils/checker/BoundedRecursivePatternRuleTests.kt
+    1. Proves (K11): self-referring and dynamic-reference schemas are refused; depth adds up through references,
+       combinators and arrays, with the boundary at exactly the maximum; the path caps; a schema shaped like the
+       workspace’s deepest is accepted; the pattern allow-list.
+    2. Check: each cap has an at-the-limit case and a one-over case.
+24. /Users/msollecito/coding/workspace/swissknife/modules/web/client-info/analyzer/src/test/kotlin/sollecitom/libs/swissknife/web/client/info/analyzer/ConcurrentAnalysesTests.kt
+    and /Users/msollecito/coding/workspace/swissknife/modules/web/client-info/analyzer/src/test/kotlin/sollecitom/libs/swissknife/web/client/info/analyzer/NestedUserAgentTests.kt
+    1. Proves (K11’s gate): an analysis finding no permit within its wait gets an unknown client and is counted; an
+       interrupted wait keeps the interrupt; ordinary traffic of distinct real User-Agents gets analysed; nested and
+       over-long User-Agents are refused before Yauaa runs.
+    2. Check: “ordinary traffic gets analysed” is the guard on the gate’s cost; it runs on this machine’s processor
+       count, so it says nothing about a 1-processor pod. No test covers a process’s first seconds, where K13 measured
+       the losses.
+25. /Users/msollecito/coding/workspace/swissknife/modules/json/parsing/src/test/kotlin/sollecitom/libs/swissknife/json/parsing/JsonParsingTests.kt
+    1. Proves: everything RFC 8259 refuses is refused, valid JSON parses, bytes that aren’t UTF-8 are refused, a
+       refusal never repeats the text, a repeated name is refused, org.json’s stack overflow is thrown as itself, and
+       nesting at the limit works on the smallest stack a service runs with.
+    2. Check: the refused and accepted lists are parameterised; read them as the definition of “strict”.
+26. /Users/msollecito/coding/workspace/element-service-example/content/service/test/in-process/src/test/kotlin/sollecitom/services/example/service/test/in_process/InProcessServiceTests.kt
+    1. Proves: a service whose consumed topic doesn’t exist refuses to start, naming the topic (the start-up order).
+    2. Weak: it builds a `RecordingProcessHalter` and never checks it, so a halt during the failed start would go
+       unnoticed (parked, J10).
+27. /Users/msollecito/coding/workspace/gradle-plugins/components/base/src/test/kotlin/sollecitom/plugins/conventions/task/jib/JibDockerBuildConventionTests.kt
+    1. Proves: a `.nar` on the runtime classpath is in the image and on its classpath, after the service’s own entries;
+       an entry no image can hold fails the build; the image JVM gets the main arguments first.
+    2. Check: it asserts the image’s file list and classpath, not that a class in the `.nar` loads. The services’
+       containerized tests, which publish from the image, are what prove that.
+28. /Users/msollecito/coding/workspace/gradle-plugins/components/base/src/test/kotlin/sollecitom/plugins/conventions/AlignedVersionLinesTests.kt
+    1. Proves: a Netty module asked for at an older patch, directly or brought by a library, resolves to the rest of
+       Netty’s version; `netty-tcnative`, on its own line, is left alone.
+    2. Check: the transitive case reproduces the real one (`async-http-client` bringing `netty-codec-http2`).
+29. /Users/msollecito/coding/workspace/gradle-plugins/components/base/src/test/kotlin/sollecitom/plugins/conventions/task/failure/policy/FailurePolicyRuleTests.kt
+    and /Users/msollecito/coding/workspace/gradle-plugins/components/base/src/test/kotlin/sollecitom/plugins/conventions/task/failure/policy/FailurePolicyConventionsTests.kt
+    1. Proves (J9): catching a root type, directly, through import aliases or chains of typealiases, as a later catch
+       clause, or through Flow’s `catch`, is refused; comments, strings and look-alike declarations aren’t; a dropped
+       standard-library result fails the compile; only the module holding the policy may catch everything, in main code
+       only.
+    2. Check: what the rule lets through. Empty failure handlers (`getOrElse {}`) aren’t refused (parked, J9
+       follow-up).
+30. /Users/msollecito/coding/workspace/gradle-plugins/components/base/src/test/kotlin/sollecitom/plugins/conventions/task/dependency/platform/PlatformAlignmentTests.kt
+    and /Users/msollecito/coding/workspace/gradle-plugins/components/base/src/test/kotlin/sollecitom/plugins/conventions/task/dependency/version/MinimumDependencyVersionTests.kt
+    1. Proves: a family member moved above its BOM’s version fails `check` (a test dependency included), unless a
+       floor raised it; floors resolve upward and are checked after resolution.
+    2. Check: the case G1’s review found (a `strictly` or enforced-platform version below a floor) is covered by name.
+
 ## By change
 
 Commits are short hashes per repository, the main ones first; “and fixes” means review rounds on the same change.
