@@ -1,6 +1,6 @@
 # A fatal error during validation can be replaced by an `IllegalStateException`
 
-> Draft of an issue for json-sKema (com.github.erosb:json-sKema), version 0.33.0. Not posted.
+> Issue for json-sKema (com.github.erosb:json-sKema), version 0.33.0. Posted by the owner on 30 December 2026: https://github.com/erosb/json-sKema/issues/250.
 
 ## Summary
 

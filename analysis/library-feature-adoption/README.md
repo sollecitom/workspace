@@ -88,7 +88,7 @@ Smaller items, each in its section:
 
 How the work runs (lead's decision, 29 December 2026, after the machine overloaded and the owner had to stop the terminal): one Gradle or Docker job at a time across all agents, run with `--max-workers=2`, beside at most one read-only agent. Other agents share the machine (owner, 29 December 2026), so a heavy job starts only while the one-minute load is below the core count (11), and runs with `--max-workers=1` while the load is high. `fseventsd` was at 99% CPU from the build churn of many parallel worktree builds, amplified by the endpoint scanners.
 
-## Where things stand (30 December 2026, 10:22 GMT)
+## Where things stand (30 December 2026, 16:54 GMT)
 
 1. **Landed on local main, nothing pushed:** L (Flyway, swissknife 1.0.99), A (1.0.100), 1.0.101 (Jackson CVEs, log redaction), C (pillar 1.0.68 and the services), G2 (swissknife 1.0.102, pillar 1.0.69), 1.0.103 (plain-log escaping), JDBC rollout steps 1 and 2. The owner pushes after review.
 2. **G1/B/H landed** (29 December 2026, review confirmed after three rounds): gradle-plugins 1.0.63 published; swissknife, pillar, both services, examples, tools, lattice, acme-schema-catalogue and workspace on the tested heads, with the consumers on swissknife 1.0.103 and pillar 1.0.69. Every SBOM matches the old snapshot (1,447 audit and 1,218 shipped coordinates), the licence audit is clean. Pillar main carries build-only changes not yet published; they ship with the next pillar release. facts stays on branch `library-adoption-g1` (its main doesn't build: gradle-plugins 1.0.43 is gone from Maven Local).
@@ -101,9 +101,9 @@ How the work runs (lead's decision, 29 December 2026, after the machine overload
    2. Follow-ups to the migration landed: swissknife 1.0.111 (`PulsarClientUnsupported` escapes its cause; the shared consumer's KDoc names the real receive queue; K9's problem types are data classes again) and gradle-plugins 1.0.71 (Netty's 4.x modules on one version; SBOM and licence audit unaffected). The services and examples move onto them with the J batch.
    3. K11 landed (swissknife 1.0.109, pillar 1.0.73); its analysis gate stays.
    4. J landed (30 December 2026, 10:21 GMT): J5 and J5w, J9 (gradle-plugins 1.0.72, `verifyFailurePolicy`), J10 (swissknife 1.0.112 with `suspendRethrowingAfter` and the Pulsar and SQL sites; pillar 1.0.75); every repo moved onto them, one landing build, every build and image check green, licence audit 0 denied and 0 unknown.
-   5. Nothing from the goal is left in flight. Waiting on the owner: whether to fix the processor's silent stop when its message source ends (parked in ../backlog-parked.md, recommended now), and posting the json-sKema report.
+   5. Nothing from the goal is left in flight. The processor's silent stop needs no fix: a consumer's flow ends only through the processor's `stop()`, and a consumer closed underneath throws and halts (../backlog-parked.md, corrected). The json-sKema report is posted: https://github.com/erosb/json-sKema/issues/250. A review guide for the owner is being written (REVIEW-GUIDE.md).
    6. Parked by the owner (outside the goal): K-a, K2, K3, K7, K8, K10, K12 and F2, with what I'd do in ../backlog-parked.md.
-   7. Owner decisions, 30 December 2026: the default receive queue stays 1,000 per segment; non-security plugins disabled (DebugMate among them); the data-class rule doesn't apply here (K5 dropped); API records scrapped. Waiting on the owner: posting the json-sKema report (../json-skema-fatal-masking-upstream.md).
+   7. Owner decisions, 30 December 2026: the default receive queue stays 1,000 per segment; non-security plugins disabled (DebugMate among them); the data-class rule doesn't apply here (K5 dropped); API records scrapped; the json-sKema report posted by the owner as https://github.com/erosb/json-sKema/issues/250.
 8. **How the work runs:** one heavy job at a time, started only while the one-minute load is below 25 (owner, 29 December 2026: build less, one build at a time, build once at the end of each batch); other agents share the machine.
 
 | Change | Contents | Repo | Status |
