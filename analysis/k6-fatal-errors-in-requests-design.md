@@ -502,11 +502,13 @@ before it or right after another quantifier, and a `{` that isn't a well-formed 
 
 **What it doesn't cover:** CPU. A pattern runs whatever `maxLength` says (json-sKema doesn't check it first), and
 `HttpApi` has no timeout that stops a running handler, so nothing bounds it today. Quantified characters backtrack
-polynomially without recursing: through `find()`, even one quantifier is O(n²) (unanchored `[a-z]+$` took 95 ms on
-10 KB and 1,075 ms on 40 KB, so minutes on 1 MB), and several in sequence are worse. The leading `^` the rule
-requires removes the retries at every start position, not the backtracking within one attempt. Backtracking ties up a
-request thread but doesn't halt the process, so it is outside K6, and unbounded today. Checking `maxLength` before the
-pattern runs is in the backlog.
+without recursing, but not only polynomially: optional or variable-width quantifiers in sequence backtrack
+exponentially in their number. `^` + `a?` × n + `a{n}$` on n `a` followed by `!` took 15 ms at n = 16 and 194 ms at
+n = 24, roughly doubling with each `?`, and `^` + `a?` × 127 + `$`, which fits in 256 characters, pins a request thread
+effectively for ever on a 128-character value. Through `find()`, even one quantifier is also quadratic in the input
+(unanchored `[a-z]+$` took 95 ms on 10 KB and 1,075 ms on 40 KB); the leading `^` the rule requires removes those
+retries, not the backtracking within one attempt. None of this halts the process, so it is outside K6's goal, and
+unbounded today. Checking `maxLength` before the pattern runs is in the backlog.
 
 **Other files.** The rule reads one schema's JSON. A `$ref` to another file isn't followed, so each file is checked on
 its own, which pillar's specification does for every schema in the catalogue.
