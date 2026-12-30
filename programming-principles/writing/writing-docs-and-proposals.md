@@ -4,7 +4,7 @@
 > requirement. Lead with what and why, make it scannable, cut hard, say what's true now, and tie every rule to the goal
 > it serves.
 
-When docs change (with every batch that changes behaviour) is in [working-together.md](working-together.md), “docs
+When docs change (with every batch that changes behaviour) is in [working-together.md](../working-together.md), “docs
 follow behaviour”.
 
 ## Any doc
@@ -32,20 +32,21 @@ follow behaviour”.
 
 ## Project docs
 
-8. **Rules come with their goals.** Each section opens with a short goals callout, and each goal names the numbered
-   principles that serve it, so a rule can be traced to its reason and dropped when it no longer serves one. A goal is
-   what people can do because of the rules (“developers find where a change belongs without knowing the codebase”),
-   never a restatement of a rule or a property of the code.
+8. **Rules come with their goals.** In a project's principles docs, each section opens with a short goals callout,
+   and each goal names the numbered principles that serve it, so a rule can be traced to its reason and dropped when
+   it no longer serves one. A goal is what people can do because of the rules (“developers find where a change
+   belongs without knowing the codebase”), never a restatement of a rule or a property of the code.
 
 9. **READMEs carry goals and principles, not inventories.** A README explains how things are organised and why; folders
    and each module's one-sentence description say the rest. No full module trees, no generated per-module docs.
    Docs come in tiers: an overview first, then each area, then the doc comments on the main types.
 
-10. **Everything works by hand, without agents:** concise files, clear names, an obvious structure, so a person finds and
-    changes anything without an assistant's help.
+10. **Everything works by hand:** concise files, clear names, an obvious structure, so a person finds and changes
+    anything alone, without help from anyone or anything that already knows the layout.
 
-11. **A product's docs describe it in absolute terms.** A core's docs never name what runs on it; comparisons live in that
-    adapter's docs ([architecture-and-modules.md](architecture-and-modules.md)).
+11. **A product's docs describe it in absolute terms:** how well it performs in a given scenario, say, never how it
+    compares with another product. A core's docs never name what runs on it; comparisons live in that adapter's docs
+    ([architecture-and-modules.md](../design/architecture-and-modules.md), rule 16).
 
 ## Docs for peers
 
@@ -58,21 +59,20 @@ follow behaviour”.
 ## Status reports
 
 13. **A status means progress against the goals.** Structure it by goal: where each stands now, what changed, what's
-    left and what blocks it, with numbers. Activity (commits, agents' queues) appears only where it moves a goal,
+    left and what blocks it, with numbers. Activity (commits, work queues) appears only where it moves a goal,
     briefly, at the end. An activity list doesn't say whether the goals are closer; the judgement does.
 
 14. **A status report is a standalone, scannable current state.**
     1. A last-updated time at the top, and a time on every point, taken from the clock.
     2. Short numbered points, numbering restarting in each section, with blank space between them.
     3. Plain language only: no bug ids, decision numbers, commit hashes, step numbers or internal names; say what the
-       thing is (“a deadlock the reference product also has”).
+       thing is (“a deadlock when two clients disconnect at once”).
     4. No diary: no “tonight”, “fixed today”, “the X above”. Every point reads with no memory of earlier versions or
-       of the chat.
+       of the conversation.
     5. Sections: at a glance; one per goal, holding only what's true and open now (bugs and their fixes are current
        state under the goal they affect); how the work runs; decisions taken (object if you disagree); decisions asked
        of the reader, with asterisks; agreed but not started, with what each waits on; risks, only high-level concerns
        where the work isn't showing progress (missing evidence, slow trends, unstarted blockers, structural doubts).
     6. Recent wins go in their own section at the end, each dated, pruned as they age; nothing finished stays in the
        goal sections.
-    7. Push state is left out unless pushing failed or hasn't happened in a long while.
-    8. Rewrite it whenever something moves; never append.
+    7. Rewrite it whenever something moves; never append.

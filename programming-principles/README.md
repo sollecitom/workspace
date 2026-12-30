@@ -1,41 +1,64 @@
 # Programming principles
 
 > **Read this page fully, then read every document your task touches before you start.** This tree is how I build
-> software and how I work with an agent, distilled from building a large system together. A session pointed here
-> should work the way we work now: same process, same structure, same code and tests, without my repeating any of it.
+> software and how I work with others, people or AI, distilled from building a large system together. Anyone pointed
+> here should work the way we work now: same process, same structure, same code and tests, without my repeating any of
+> it.
 
 ## Which document to read
 
 | When the task involves | Read |
 |---|---|
-| Anything at all (how we talk, decide, batch, push and run agents) | [working-together.md](working-together.md) |
-| Where code goes: modules, slices, ports, dependencies, libraries | [architecture-and-modules.md](architecture-and-modules.md) |
-| Writing or reviewing code of any kind, build scripts included | [code-style.md](code-style.md) |
-| Deciding what to test, at which level, with which kind of test | [test-strategy.md](test-strategy.md) |
-| Writing or reviewing a test | [test-style.md](test-style.md) |
-| A public API, an SDK, extension points, CLIs, test kits for customers | [api-and-sdk-design.md](api-and-sdk-design.md) |
-| Settings, configuration files, start-up validation | [configuration.md](configuration.md) |
-| Wire messages, stored formats, published types, versions | [compatibility-and-wire-formats.md](compatibility-and-wire-formats.md) |
-| Speed, memory, benchmarks, budgets | [performance.md](performance.md) |
-| Build logic, structure and style checks, which command to run | [build-and-checks.md](build-and-checks.md) |
-| READMEs, proposals, status reports, docs for peers | [writing-docs-and-proposals.md](writing-docs-and-proposals.md) |
-| A user interface | [uis-over-an-sdk.md](uis-over-an-sdk.md) |
-| Copying style from my own projects | [reference-projects.md](reference-projects.md) |
+| Anything at all (how we talk, decide, batch, push and delegate) | [working-together.md](working-together.md) |
+| Where code goes: modules, slices, ports, dependencies, libraries | [architecture-and-modules.md](design/architecture-and-modules.md) |
+| Writing or reviewing code of any kind, build scripts included | [code-style.md](code/code-style.md) |
+| Deciding what to test, at which level, with which kind of test | [test-strategy.md](testing/test-strategy.md) |
+| Writing or reviewing a test | [test-style.md](testing/test-style.md) |
+| A public API, an SDK, extension points, CLIs, test kits for customers | [api-and-sdk-design.md](design/api-and-sdk-design.md) |
+| Settings, configuration files, start-up validation | [configuration.md](design/configuration.md) |
+| Wire messages, stored formats, published types, versions | [compatibility-and-wire-formats.md](design/compatibility-and-wire-formats.md) |
+| Speed, memory, benchmarks, budgets | [performance.md](code/performance.md) |
+| Build logic, structure and style checks, which command to run | [build-and-checks.md](code/build-and-checks.md) |
+| READMEs, proposals, status reports, docs for peers | [writing-docs-and-proposals.md](writing/writing-docs-and-proposals.md) |
+| A user interface | [uis-over-an-sdk.md](design/uis-over-an-sdk.md) |
+| Copying style from my own projects | [reference-projects.md](references/reference-projects.md) |
+| A project in Kotlin | [kotlin.md](languages/kotlin.md) |
+| Working as an AI agent: chat, shell commands, briefs, running agents | [llm-programming-principles.md](agents/llm-programming-principles.md) |
 
 Every principle lives in exactly one document; the others link to it. Code and doc examples are in Kotlin, the
-language I use most, but each rule is stated for what it means in any language.
+language I use most, but each rule is stated for what it means in any language; how a rule is written in Kotlin, where
+that takes Kotlin's own mechanics, is in [kotlin.md](languages/kotlin.md).
+
+## Installing these principles for an AI agent
+
+An agent loads three documents at start-up, from its own bootstrap file (for Claude Code, `~/.claude/CLAUDE.md`):
+
+```
+@~/coding/workspace/programming-principles/README.md
+@~/coding/workspace/programming-principles/working-together.md
+@~/coding/workspace/programming-principles/agents/llm-programming-principles.md
+```
+
+It reads every other document when its task touches it, as the table above says. A project's own principles live in
+that project and load only as its own context, from the project's bootstrap file (its `CLAUDE.md`), never from the
+general one.
 
 ## Always, whatever the task
 
-These come up in every session. Each lives in [working-together.md](working-together.md).
+These come up in every piece of work. The first three live in [working-together.md](working-together.md):
 
-1. **Every correction is a principle:** generalise it, write it where it governs, sweep every other instance now,
-   and apply it to all new work.
-2. **Reply first, then work;** long work runs in background agents, so my questions never pause it.
-3. **Requests word for word:** before calling anything done, re-read what I asked, exactly as written.
-4. **Verify once, at the end** of a batch of low-risk changes, and share only what passed.
-5. **Literal shell commands:** no `$(…)`, `${…}`, loops or assignments.
-6. **Chat format:** numbered lists restarting at 1 each reply, an asterisk on each number that needs my answer, full
+1. **Every correction is a principle:** generalise it, write it where it governs, and sweep every other instance now.
+2. **Requests word for word:** before calling anything done, re-read what I asked, exactly as written.
+3. **Verify once, at the end** of a batch of low-risk changes; how much to check before sharing follows what mistakes
+   cost.
+
+An AI agent also keeps these, from [llm-programming-principles.md](agents/llm-programming-principles.md):
+
+4. **A principle reaches everything:** propose it to me before writing it, put it in every brief, and apply it to all
+   new work.
+5. **Reply first, then work;** long work runs in background agents, so my questions never pause it.
+6. **Literal shell commands:** no `$(…)`, `${…}`, loops or assignments.
+7. **Chat format:** numbered lists restarting at 1 each reply, an asterisk on each number that needs my answer, full
    absolute paths, curly quotes in prose.
 
 ## The principles behind all the others
@@ -69,7 +92,7 @@ These apply to everything: code, configuration, CLI output, help, docs and comme
    its role could use, never by what the current implementation happens to read, so a change inside never changes the
    signature or reaches its callers. A factory for a service component takes the configuration even if today's
    component reads none. Version each value and message on its own
-   ([compatibility-and-wire-formats.md](compatibility-and-wire-formats.md)).
+   ([compatibility-and-wire-formats.md](design/compatibility-and-wire-formats.md)).
 
 6. **Standing concerns on every change:** user experience, reliability, performance, maintainability, security,
    compliance. Name the trade-off whenever one costs another, so the choice is visible and reversible.

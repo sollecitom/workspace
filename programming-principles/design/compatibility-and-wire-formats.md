@@ -7,9 +7,9 @@
 ## Versions
 
 1. **Version each value and message on its own,** implicitly at version 1, so one can evolve, be served old and new side
-   by side, and retire, without the rest. Each component defines and versions its own messages; the protocol module
-   only frames them ([architecture-and-modules.md](architecture-and-modules.md)). Each message type carries its own
-   name and version.
+   by side, and retire, without the rest. Each component defines and versions its own messages
+   ([architecture-and-modules.md](architecture-and-modules.md), rule 2). Each message type carries its own name and
+   version.
 
 2. **Readers tolerate other versions.** A field a later version added is skipped; a field an earlier version lacks reads
    as its default case; a reason or case a newer version sent that this one doesn't know is kept by name, as text, in an
@@ -37,25 +37,14 @@
 
 ## Published types
 
-6. **What customers compile against keeps a record of its API, checked by every build,** so a change shows in review.
-   Each published module has a binary API record and a source API record (what compiled code relies on beyond the
-   binary API, such as parameter names and each type parameter's declared variance), all under one folder at the
-   repository root mirroring the source tree. The build writes the current records to the same layout under its
-   output, never committed, so one `diff -r` shows every change, and an explicit update task accepts one. No module
-   holds its own records.
+6. **Code that runs on customers' runtimes calls only the platform API of its minimum supported version,** checked by
+   the build, since customers run older runtimes than the one we build with.
 
-7. **Data classes only for types nothing outside compiles against.** Published types are plain classes, or sealed
-   hierarchies, with equality written by hand, so adding a property never breaks a compiled caller. A data object has
-   no property to add, so it may stay one.
-
-8. **Each module calls only the platform API of its minimum supported version,** checked by the build, since customers
-   run older runtimes than the one we build with.
-
-9. **Time crosses processes as remaining durations, never as instants from the sender's clock.** A retention, lease
+7. **Time crosses processes as remaining durations, never as instants from the sender's clock.** A retention, lease
    or deadline handed to another process travels as the time left, measured at the moment of sending, and the
    receiver applies it from its own clock, so two clocks never meet. State handed over keeps the deadlines it already
    had: a transfer never restarts them, or an expired result comes back on the new owner.
 
-10. **Proving compatibility with another product:** run the same specifications against both, with one runner each, and
+8. **Proving compatibility with another product:** run the same specifications against both, with one runner each, and
    run that product's own test suite unchanged against ours, judged against a known-failures ratchet
-   ([test-strategy.md](test-strategy.md)).
+   ([test-strategy.md](../testing/test-strategy.md)).

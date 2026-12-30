@@ -4,7 +4,7 @@
 > in memory with demo data, and let the screens shape the backend.
 
 The SDK's own design (errors as codes, commands and queries, demo and test contracts beside it) is in
-[api-and-sdk-design.md](api-and-sdk-design.md); how UIs are tested is in [test-strategy.md](test-strategy.md).
+[api-and-sdk-design.md](api-and-sdk-design.md); how UIs are tested is in [test-strategy.md](../testing/test-strategy.md).
 
 1. **SDK first.** The UI is built against an SDK: interfaces in a contract package, implementations behind it, in memory
    with demo data first and over the network later. Only the entry point picks the implementation. The backend is

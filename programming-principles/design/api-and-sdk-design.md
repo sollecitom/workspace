@@ -12,7 +12,7 @@ Configuration APIs are in [configuration.md](configuration.md); keeping publishe
 
 1. **A small, deliberate contract, apart from the implementations.** What customers and adapters compile against lives
    in contract modules of its own; everything else is internal. The contract is what you promise to keep, so keep it
-   as small as the users' needs ([README.md](README.md), “behaviour follows a real need”). A published type that only
+   as small as the users' needs ([README.md](../README.md), “behaviour follows a real need”). A published type that only
    the product implements, and customers only call (a handle, say), is sealed where the language allows it, and
    otherwise marked as needing an opt-in to implement (Kotlin's `@SubclassOptInRequired`), so it is never customer code
    handed back. Every other type customers can implement or extend is customer code, recognised by that scope. A mark
@@ -27,7 +27,7 @@ Configuration APIs are in [configuration.md](configuration.md); keeping publishe
    read as intended is not finished, however sound its parts.
 
 4. **A contract's docs state its guarantees:** threading, ordering, idempotency, and what happens on failure. Each such
-   promise has its test ([test-strategy.md](test-strategy.md)).
+   promise has its test ([test-strategy.md](../testing/test-strategy.md)).
 
 5. **Domain-level construction over raw plumbing.** `Extension.jarFromSystemProperty("app.extension-jar")`, giving a
    `Set<Extension>`, not `Path.of(System.getProperty(…))` at every call site.
@@ -36,39 +36,30 @@ Configuration APIs are in [configuration.md](configuration.md); keeping publishe
    (`Id`, `Name`), not `TenantId` or `PluginId`, unless the business invariants differ.
 
 7. **The entry point is an unstarted thing, then `start()`, used as a resource:**
-   `Service.node().embedded(configuration).start().use { node -> … }`. A client connects to a remote node
-   (`Client.connectTo(address)`) rather than being a “remote node”.
+   `Service.create(configuration).start().use { service -> … }`.
 
-8. **Idiomatic in each language, written once.** Each language customers write gets its own facade: in Kotlin,
-   suspending calls and flows (where their latency and allocation cost is small, benchmarked before the API is fixed);
-   in Java, blocking calls plus asynchronous variants returning a future, never pinning a virtual thread. Each call is
-   implemented once, on one completion type the core returns; each language's face is a thin view that decides
-   nothing. An asynchronous variant throws only for a caller's mistake (a refused argument); every refusal that
-   depends on the system's state (stopped, not served, over a limit) completes the future, so a caller handles every
-   outcome in one place. Absent values follow each language: Kotlin's non-null types keep null out at compile time,
-   with no runtime check; a language without them (Java) declares its public packages non-null by default
-   (JSpecify's `@NullMarked`), marks each deliberate exception `@Nullable`, so callers' tools see both, and rejects a
-   null at once at every public entry point, naming it. The package default is invisible in one method, so the API's
-   overview states it once, and each method opens with its visible rejection. Customer code (codecs, key equality,
-   chained stages) never runs on the product's own dispatcher: in Kotlin it runs in the caller's context, in Java on a
-   pool the product owns, sized from the machine, so one slow callback never delays other callers. The product owns
-   that pool's lifecycle, shutdown and thread accounting. An application-supplied executor is added only when a
-   customer needs one: adding an option later is compatible, removing one is not. Kotlin gets reified generics
-   (`tenant.structure<Counter>("visits")`) beside the class-taking form, whose name comes first and class second
-   (`tenant.structure("visits", Counter::class.java)`, most-changing first).
+8. **Idiomatic in each language, written once.** Each language customers write gets its own facade, in that
+   language's own idioms for waiting, absence and generics. Each call is implemented once, on one completion type the
+   core returns; each language's face is a thin view that decides nothing. An asynchronous call throws only for a
+   caller's mistake (a refused argument); every refusal that depends on the system's state (stopped, not served, over
+   a limit) completes its result, so a caller handles every outcome in one place. Where a language can't keep absent
+   values out at compile time, its public surface declares non-absent by default, marks each deliberate exception so
+   callers' tools see both, and rejects an absent value at once at every public entry point, naming it. Customer code
+   (codecs, key equality, chained stages) never runs on the product's own dispatcher: it runs in the caller's context
+   where the language has one, otherwise on a pool the product owns, sized from the machine, so one slow callback never
+   delays other callers. The product owns that pool's lifecycle, shutdown and thread accounting. An
+   application-supplied executor is added only when a customer needs one: adding an option later is compatible,
+   removing one is not. How each language's facade does this is the project's own rule.
 
-9. **Each language's API speaks that language's standard types,** converted once, inside the API, at that edge. What
-   Kotlin callers see uses Kotlin's types (`kotlin.time.Instant`, `Duration`); what Java callers see uses Java's
-   (`java.time`). Each caller then writes its own idiom and never converts at the call, and some types don't cross at
-   all (Java code can't use Kotlin's inline `Duration`). Where both languages share an API, a member taking or giving
-   such a value has both forms: Kotlin's under the plain name, hidden from Java; Java's under the plain name in Java
-   wherever the platform allows (a renamed accessor, an overload taking Java's type). So `timeout.duration` is a
-   Kotlin `Duration` in Kotlin, and `timeout.getDuration()` a `java.time.Duration` in Java. An overridable member's
-   Kotlin form asks its Java form by default, so the host reaches whichever one an implementation overrides. Hold the
-   value in the type whose range covers both, so neither language loses what it gave.
+9. **Each language's API speaks that language's standard types,** converted once, inside the API, at that edge. Each
+   caller then writes its own idiom and never converts at the call. Where languages share an API, a member taking or
+   giving such a value has a form per language, each under the plain name in its language wherever the platform
+   allows, and an overridable member's forms delegate to one, so the host reaches whichever an implementation
+   overrides. Hold the value in the type whose range covers every language's, so none loses what it gave.
 
-10. **No redundant overloads.** An overload that only fills a default parameter needs a reason. With a separate facade per
-   language, Kotlin uses defaults and Java gets its own overloads.
+10. **No redundant overloads.** An overload that only fills a default parameter needs a reason. With a separate facade
+    per language, each follows its own idiom for optional parameters: defaults where the language has them, overloads
+    where it doesn't.
 
 11. **Typesafe builders over nested constructors** for anything declarative. In a declarative builder, entries that
     declare something read `withX` (`withTenant(shop)`, `withFunction(shout) { … }`), settings are assignments, and
@@ -80,9 +71,9 @@ Configuration APIs are in [configuration.md](configuration.md); keeping publishe
 
 ## Errors
 
-13. **Errors are sealed results inside; exceptions only at the customer's edge.** Inside, each component returns its own
-    sealed results. At the edge, a failure surfaces as one exception type carrying a `Failure`, which callers read by
-    type:
+13. **Exceptions only at the customer's edge.** Inside, each component returns its own sealed results
+    ([code-style.md](../code/code-style.md), rule 43). At the edge, a failure surfaces as one exception type carrying a
+    `Failure`, which callers read by type:
     1. its **code** says what to do (`Failure.Missing`, `Failure.Refused`): a set that grows only in a major version;
     2. its **reason** says why (`UnknownTenant`): a case of its code, defined in its own part, made from its code's
        companion with exactly its typed facts; reasons are added freely;
@@ -150,7 +141,7 @@ Configuration APIs are in [configuration.md](configuration.md); keeping publishe
     extension they apply to, and extend one another as the SDK's interfaces do, so an extension's tests implement the
     one specification for what it is. Only problems that take two extensions to happen are left to the host.
 
-25. **An extension brings its own libraries without breaking anything.** It loads in a class loader of its own, which
-    shares with the host, parent-first, only the SDK, what the SDK builds on, and the language runtime. The extension
-    compiles against those as compile-only and bundles everything else, so it hands the host the host's own types
-    without converting them and never clashes with another extension's libraries.
+25. **An extension brings its own libraries without breaking anything.** An extension's libraries are isolated from the
+    host's and from other extensions'. It shares only the SDK, what the SDK builds on and the language runtime, so it
+    hands the host the host's own types and never clashes with another extension. How it loads is the project's own
+    rule.

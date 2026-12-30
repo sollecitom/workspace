@@ -16,7 +16,9 @@
 1. **Slice layout.** `modules/<slice>/{domain/model, domain/ports, application/model, adapters/driving/<tech>,
    adapters/driven/<tech>, module/implementation, module/test/specification}`, with `domain/test/utils` and
    `application/test/utils` as main source sets of their own modules. A shared kernel in `shared/`, the composition
-   root in `service/starter`, service tests in `service/test/{specification, in-process, containerized}`.
+   root in `service/starter`, service tests in `service/test/{specification, in-process, containerized}`. Copy the
+   structure, naming folders as [architecture-and-modules.md](../design/architecture-and-modules.md) rule 10 does: a use case's
+   contract is `api`, not `application/model`, and the wired slice is `module`, not `module/implementation`.
 
 2. **Use cases.** One `fun interface` per use case with nested `Arguments` and `Result`
    (`modulith-example/content/modules/payment-command-endpoint/application/model/.../send_payment/SendPayment.kt`), an
@@ -47,16 +49,15 @@
 
 | Seen in the projects | Do instead |
 |---|---|
-| Nullable “none” (`sortOrder: SortOrder?`, `continuationToken: Name?`) | A sealed case (`Unsorted`, `LastPage`) ([code-style.md](code-style.md)) |
-| String switches choosing an implementation (`"postgres" -> …`) | A configuration case per implementation ([configuration.md](configuration.md)) |
+| Nullable “none” (`sortOrder: SortOrder?`, `continuationToken: Name?`) | A sealed case (`Unsorted`, `LastPage`) ([code-style.md](../code/code-style.md)) |
+| String switches choosing an implementation (`"postgres" -> …`) | A configuration case per implementation ([configuration.md](../design/configuration.md)) |
 | Public adapter classes (`PostgresCompliancePlansRepository`) | `internal` classes behind factories on the contract's companion |
-| Data classes for published types | Plain classes with hand-written equality ([compatibility-and-wire-formats.md](compatibility-and-wire-formats.md)) |
-| No explicit-API mode | Explicit-API mode on contracts ([build-and-checks.md](build-and-checks.md)) |
-| Hand-rolled `Stubbed*` classes with `TODO` members; `var received…` captured in each test | Shared lambda stubs with thread-safe recorders, made once in test utilities ([test-strategy.md](test-strategy.md)) |
-| Outcome titles (`total items count is stored correctly`, `… is rejected without returning other customers' plans`) | Scenario titles (`creating pagination information`, `attempting to read with a continuation token containing SQL`) ([test-style.md](test-style.md)) |
+| No explicit-API mode | Explicit-API mode on contracts ([build-and-checks.md](../code/build-and-checks.md)) |
+| Hand-rolled `Stubbed*` classes with `TODO` members; `var received…` captured in each test | Shared lambda stubs with thread-safe recorders, made once in test utilities ([test-strategy.md](../testing/test-strategy.md)) |
+| Outcome titles (`total items count is stored correctly`, `… is rejected without returning other customers' plans`) | Scenario titles (`creating pagination information`, `attempting to read with a continuation token containing SQL`) ([test-style.md](../testing/test-style.md)) |
 | Tests of getters and constructor read-backs (`PaginationTests`) | Tests of logic only |
 | Each endpoint test rebuilding its meter registry, context and request in full | Factories and helpers, so the arrange shows only the scenario |
 | Several facts per test, `isEqualTo(listOf(…))` on collections | One fact per assertion; `containsExactly` |
 | Literal content as names (`Name("next-token")`) | Values named for their part, generated where any value works |
 | Commented-out code and stray `TODO`s | Neither |
-| Suspending everywhere, allocating freely | Fine at the edges; measure on hot paths ([performance.md](performance.md)) |
+| Suspending everywhere, allocating freely | Fine at the edges; measure on hot paths ([performance.md](../code/performance.md)) |

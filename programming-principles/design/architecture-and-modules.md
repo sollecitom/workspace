@@ -6,8 +6,8 @@
 > change rebuilds and retests only what it affects. Whatever uses the product from outside (an adapter, an extension,
 > a client) can move into a project of its own as it is. Fine-grained modules cost nothing per operation.
 
-The build enforces most of what follows ([build-and-checks.md](build-and-checks.md)). Naming inside modules (files,
-packages, types) is in [code-style.md](code-style.md).
+The build enforces most of what follows ([build-and-checks.md](../code/build-and-checks.md)). Naming inside modules (files,
+packages, types) is in [code-style.md](../code/code-style.md).
 
 ## Slices and use cases
 
@@ -20,8 +20,8 @@ packages, types) is in [code-style.md](code-style.md).
 
 2. **Vertical, never by kind of thing.** There is no module for events, errors, logs, statistics or messages: each
    component owns its own. A wire protocol module only frames and versions messages; membership, replication and
-   routing each define their own messages, each versioned on its own. Each component declares its own settings, and
-   the configuration module only resolves them. A module for a kind of thing couples every feature to every other.
+   routing each define their own messages, each versioned on its own. Settings follow the same rule
+   ([configuration.md](configuration.md), rule 5). A module for a kind of thing couples every feature to every other.
    Question any module named after a kind of thing, or after a vague area like “data” or “common”.
 
 3. **One interface per use case.** A use case is one interface with one function and its nested `Arguments` and
@@ -35,13 +35,13 @@ packages, types) is in [code-style.md](code-style.md).
 4. **Contracts state the what, never the technology.** A contract says what its user needs: a flow of commands, a place
    to load and save snapshots. It never assumes a file, a socket or a database, and never names one. Sub-flows that
    could have several implementations are injected behind such contracts. Each implementation is then proven against
-   the contract, with its real infrastructure, by the contract's specification ([test-strategy.md](test-strategy.md)).
+   the contract, with its real infrastructure, by the contract's specification ([test-strategy.md](../testing/test-strategy.md)).
 
 5. **Segregated interfaces.** Nothing depends on more than it needs: small role interfaces, each handed only to the
    code that uses it, never a wide context or facade passed everywhere. Ports split by role (`OrdersReader`,
    `OrdersWriter`, and `OrdersRepository : OrdersReader, OrdersWriter` for whoever needs both). A consumer's
    dependencies read as the list of things it actually does. Function parameters follow the same rule
-   ([code-style.md](code-style.md), “ask for the narrowest capability”).
+   ([code-style.md](../code/code-style.md), “ask for the narrowest capability”).
 
 ## Modules
 
@@ -76,8 +76,9 @@ packages, types) is in [code-style.md](code-style.md).
     3. A plain name for a library (`model`, `planning`).
     4. `test/specification`: the contract's black-box tests.
     5. `test/utils`: a test kit, or a folder of them, one per language customers write.
-    6. In a driving adapter, `messages` for what it defines for its clients, and `server` for what serves them.
-    7. `module`: a slice, wired.
+    6. `test/performance`: the component's benchmarks and budgets ([test-strategy.md](../testing/test-strategy.md), rule 30).
+    7. In a driving adapter, `messages` for what it defines for its clients, and `server` for what serves them.
+    8. `module`: a slice, wired.
 
     A path then says what a module is and what it may depend on, without opening it.
 
@@ -122,10 +123,10 @@ packages, types) is in [code-style.md](code-style.md).
     which depends on the core and only on what the core publishes. A general library holds what could be open-sourced;
     anything naming a company or a hosted product lives in a layer of its own.
 
-17. **Check what a dependency brings before adding it.** A module dependency is its whole transitive weight,
-   not the one type wanted. Domain modules stay light: interfaces and values, no framework. Adapters carry
-   the heavy libraries. Before adding a dependency, look at what it depends on; a configuration interface
-   that drags in a web framework is a different decision from one that depends on nothing.
+17. **Check what a dependency brings before adding it.** A module dependency is its whole transitive weight, not the one
+    type wanted. Domain modules stay light: interfaces and values, no framework. Adapters carry the heavy libraries.
+    Before adding a dependency, look at what it depends on; a configuration interface that drags in a web framework is
+    a different decision from one that depends on nothing.
 
 18. **No module depends on another module's tests.** Test code other modules use lives in the main sources of its own
     `test/specification` or `test/utils` module, never in a test jar, another module's test sources or the build tool's
@@ -140,15 +141,14 @@ packages, types) is in [code-style.md](code-style.md).
     waiting. Architecture checks ban the static calls outside the wiring. Dependency injection is also how a module is
     decomposed into smaller ones and how a sub-flow takes different implementations.
 
-20. **No process-wide state.** What belongs to an instance is passed in. The clock, logging, the threads work runs on,
-    the caller's identity and cancellation travel as context; business data never does. No component starts a thread
-    of its own: it asks the platform for a named thread, so a simulation can run a whole cluster's threads on one, in
-    an order drawn from a seed. The build reads compiled classes and refuses a thread-local, a mutable static field, or
+20. **No process-wide state.** What belongs to an instance is passed in, and ambient capabilities travel as context
+    ([code-style.md](../code/code-style.md), rule 23). No component starts a thread of its own: it asks the platform for a
+    named thread, so a test can run every thread deterministically from a seed. The build reads compiled classes and refuses a thread-local, a mutable static field, or
     a static holding an atomic, a concurrent collection or a mutable flow.
 
 21. **Hot paths stay direct.** Between components on a hot path, calls are direct through their contracts; events and
     messages are for what's naturally asynchronous, never a layering device. Per-operation costs are in
-    [performance.md](performance.md).
+    [performance.md](../code/performance.md).
 
 22. **Identity is explicit and unique.** Every long-lived thing has a unique id (random, ULID or similar), apart from
     any role or position it holds, and the id shows in logs and diagnostics. A role changes hands; an id never does.
@@ -166,7 +166,7 @@ packages, types) is in [code-style.md](code-style.md).
     repository needs neither, since version control already records its history.
 
 24. **A library exists for a real use, and is then complete for its concept.** Whether a library (or any module,
-    behaviour or contract member) exists at all follows a real need ([README.md](README.md), “Behaviour follows a real
+    behaviour or contract member) exists at all follows a real need ([README.md](../README.md), “Behaviour follows a real
     need”). Once a small general-purpose library exists, its API covers its concept's natural operations, not only
     the one today's caller needs: a money type that adds also subtracts. Half a concept invites callers to work around
     the missing half in their own code, and adding it later, once workarounds exist, costs more than writing it now.

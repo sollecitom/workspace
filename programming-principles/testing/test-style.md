@@ -5,13 +5,13 @@
 > nest by the part they're about.
 
 What to test and where is in [test-strategy.md](test-strategy.md). The code style rules
-([code-style.md](code-style.md)) apply to tests too.
+([code-style.md](../code/code-style.md)) apply to tests too.
 
 ## The shape of a test
 
 1. **Arrange, act, assert, apart and in that order, with one act.** Three blocks separated by blank lines. The test
-   class is `@TestInstance(PER_CLASS)`, its name `<Subject>Tests`, and each test a backticked sentence. One act per test
-   keeps a failure pointing at one thing.
+   class is named `<Subject>Tests`, and each test is named by a sentence (the Kotlin form is in
+   [kotlin.md](../languages/kotlin.md)). One act per test keeps a failure pointing at one thing.
 
    ```kotlin
    @Test

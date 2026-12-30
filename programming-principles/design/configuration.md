@@ -63,11 +63,6 @@
     runtime) stay with that path.
 
 11. **A strict rule is a default its declarer owns, changed for its own scope through a general mechanism, never
-    hard-coded in the core; where scopes nest, the most specific decides inside it.** Whoever declares settings declares
-    how a key in its namespace that names no setting is treated: `UnknownKeys.Refuse`, the default, or
-    `UnknownKeys.Report` (start, log the key with where it came from, list it in the effective configuration). An
-    adapter imitating a lenient product reports unknown keys in its own namespace while keeping its own settings strict
-    in a namespace nested inside. The core's own namespace always refuses. A per-object scope (a structure's settings)
-    is judged on its own, untouched by its owner's namespace policy.
+    hard-coded in the core; where scopes nest, the most specific decides inside it.**
 
-Choosing an implementation per machine size, automatically and overridably, is in [performance.md](performance.md).
+Internal values that size threads or memory derive from the machine ([performance.md](../code/performance.md), rule 3).

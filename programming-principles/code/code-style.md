@@ -9,7 +9,7 @@ Code doesn't just need to work. It must be as readable and understandable as pos
 when useful) and keeps the how separate, so people can check how if they want but aren't forced to. This applies to all
 code: production, tests, build logic, scripts. The build refuses what a machine can check
 ([build-and-checks.md](build-and-checks.md)); the rest is held in review. Test-specific style is in
-[test-style.md](test-style.md).
+[test-style.md](../testing/test-style.md).
 
 ## How code reads
 
@@ -22,31 +22,12 @@ code: production, tests, build logic, scripts. The build refuses what a machine 
 
 3. **Phases, in order.** A function reads as a sequence of phases, never interleaved, as arrange, act and assert do in a
    test. Each phase is a named function or a short block set apart by a blank line. An override or a callback delegates
-   to a function that names what it does: `close()` calls `printTestCounts()`. Everything that can fail (validating,
-   size arithmetic, allocating, copying) comes before the first change to state that others can see. The new state is
-   prepared to one side, then published in one step, so a refusal or an out-of-memory error leaves the old state whole
-   and usable. A test injects the failure and then uses the object again. The publishing step itself cannot fail, and a
-   step that must always complete, such as releasing what was taken or closing, completes in `finally`. Where a failure
-   genuinely can't be rolled back (running out of memory for small bookkeeping, say), one process-wide policy handles
-   it, never a special case per component. Size and capacity arithmetic can't wrap: it uses exact operations, or
-   compares a request against what remains instead of summing. A shared count changes by applying one's own delta
-   under its lock, never by writing a total computed earlier, which would lose a concurrent change. Closing several
-   things attempts every close, keeps the first failure and suppresses the later ones onto it, through one shared
-   helper rather than a loop written at each site. What a unit of work registers (listeners, subscriptions, handles)
-   is staged and takes effect only when the unit commits, so a unit that is undone is dropped without running
-   anything, least of all customer code; a cleanup step that runs after a rollback is a mechanism to remove, not to
-   guard. Notices to listeners go through one serial queue, so a listener whose callback causes a change hears of it
-   after it returns, never re-entered. A bounded wait ends on its own remaining bound, counted from its own start, so
-   it ends even when the clock it was given stands still; it never restarts the whole wait after a wake-up.
-   Interrupting a stop or a close never skips its bounded steps: it finishes them, keeps the interruption, and
-   restores the thread's interrupt flag when it returns. That holds only for stop steps, chosen by the caller through
-   their own entry point: an interruption thrown by a step that publishes or applies something is still that step's
-   failure, never read as success.
+   to a function that names what it does: `close()` calls `printTestCounts()`. What can fail comes first (rule 48).
 
 4. **The subject leads, left to right.** What a function acts on is its receiver: `module.pomFile()`,
    `project.library(alias)`, `request.encode()`, `endpoint.start(log)`. Chains beat nesting, so a helper is never
    wrapped around its subject (`ServedEndpoint.start(endpoint)`, `mapGateway(node)`). A factory that makes a new thing
-   from its inputs stays on its type's companion: `RawGrpcClient.connectedTo(address)`.
+   from its inputs stays on its type's companion: `GrpcClient.connectedTo(address)`.
 
 5. **One statement per line.** That includes an expression body, which starts on its signature's line
    (`fun total() = values.sum()`, or `= withTimeout(limit) {` with its block below). A long statement isn't wrapped at a
@@ -101,25 +82,25 @@ code: production, tests, build logic, scripts. The build refuses what a machine 
    ```
 
 8. **Laid out as the IDE formats it.** A declaration's annotations go on lines of their own, above it (`@JvmField` above
-   `val noCodec`, `@Test` above `fun`); annotations on a parameter or an expression stay inline. A committed project
-   code style makes the IDE's reformat keep the rules above (no margin to wrap at, the blank line after a signature
-   kept, imports in order without wildcards), and a committed inspection profile reports what the compiler doesn't.
+   `val noCodec`, `@Test` above `fun`); annotations on a parameter or an expression stay inline. The committed IDE
+   settings keep the IDE's reformat to the rules above: no margin to wrap at, the blank line after a signature kept,
+   imports in order without wildcards ([build-and-checks.md](build-and-checks.md), rule 5).
 
 9. **Calls read as sentences.** Named arguments where they help (`awaitUntil(within = 50.milliseconds)`), no type
    arguments the compiler can infer, and the most direct standard-library call (`minOfOrNull`, not a sort and a
    `firstOrNull`). A factory is named for what it returns and its argument for what it is, so the call reads as one
    phrase: `useCases(configuration = withTenants(shop))`, not `serving(servingTenants(shop))`.
 
-10. **Same behaviour, same shape, where they sit side by side.** Consistency is not uniformity for its own
-   sake. It is that reading is a signal: a different shape implies different behaviour, so two neighbouring
-   things that act the same but read differently mislead. `EndpointHttpDrivingAdapter.create(…)` beside a
-   directly constructed `HealthHttpDrivingAdapter(…)` suggests a difference that isn't there. Make the shape
-   match the behaviour, or the behaviour match the shape.
+10. **Same behaviour, same shape, where they sit side by side.** Consistency is not uniformity for its own sake. It is
+    that reading is a signal: a different shape implies different behaviour, so two neighbouring things that act the
+    same but read differently mislead. `OrdersHttpDrivingAdapter.create(…)` beside a directly constructed
+    `PaymentsHttpDrivingAdapter(…)` suggests a difference that isn't there. Make the shape match the behaviour, or the
+    behaviour match the shape.
 
-11. **Template only what is truly identical; composition stays explicit.** A shared mechanism earns its place
-   where the pattern repeats exactly: starting a set of modules, shutting one component down. The sequence
-   that composes them stays written out in one place, readable top to bottom, not dissolved into getters a
-   template calls. Over-templating hides the one place a reader goes to see what happens.
+11. **Template only what is truly identical; composition stays explicit.** A shared mechanism earns its place where the
+    pattern repeats exactly: starting a set of modules, shutting one component down. The sequence that composes them
+    stays written out in one place, readable top to bottom, not dissolved into getters a template calls.
+    Over-templating hides the one place a reader goes to see what happens.
 
 12. **Comments explain, in plain English.** A comment or doc comment says what something is and why, in whole sentences
     a colleague would say aloud and a newcomer understands on first reading: never clever, compressed or mannered
@@ -138,7 +119,7 @@ code: production, tests, build logic, scripts. The build refuses what a machine 
     machine can tell whether a comment is needed, so review holds this. History never goes in a comment: where code
     came from, who wrote it and what it replaced are in version control, and copyright is in the licence file. The
     one exception is code copied from outside the repository, which keeps its source and licence notices
-    ([architecture-and-modules.md](architecture-and-modules.md), rule 23).
+    ([architecture-and-modules.md](../design/architecture-and-modules.md), rule 23).
 
 14. **A doc comment is for the people who use a declaration.** A `/** … */` comment shows wherever the declaration is
     used, and in generated docs, so it says what callers need: what the declaration does, promises and refuses. A
@@ -190,16 +171,16 @@ code: production, tests, build logic, scripts. The build refuses what a machine 
     never for a combined interface. Its name and docs show it's narrow, so a reader doesn't take it for the whole. Only
     an assembly, or a test's body, holds the whole platform, and it hands each capability on as itself, so the code
     receiving it never changes. Business data is the other way round: a decision takes all of it (the principle on
-    future change in [README.md](README.md)).
+    future change in [README.md](../README.md)).
 
-23. **Context parameters carry ambient capabilities only:** the clock, logging and metrics, the caller's identity,
-    cancellation, the threads to run on, and randomness in tests. Never business data, and never on a contract another
-    language calls. Best is putting a capability in scope once, near the top of the call stack, and never referencing it
-    again: a build plugin's `apply` opens `with(project)` once around its `Project.` steps. One unit of work reads the
-    clock once and passes that instant down, so every decision in it (expired or not, what to charge, what to undo)
+23. **Ambient capabilities travel implicitly, and only they do:** the clock, logging and metrics, the caller's identity,
+    cancellation, the threads to run on, and randomness in tests (in Kotlin, context parameters; see
+    [kotlin.md](../languages/kotlin.md)). Business data never travels that way; it is passed as arguments. Best is putting a
+    capability in scope once, near the top of the call stack, and never referencing it again. One unit of work reads
+    the clock once and passes that instant down, so every decision in it (expired or not, what to charge, what to undo)
     agrees on the time. The type holds that rule: only the unit's owner can reach the clock, and everything below it
     receives the instant, so a second reading can't be written. A bounded wait's own elapsed time is not a reading of
-    that clock: it is measured on the runtime's monotonic clock, inside the one shared wait helper and nowhere else.
+    that clock (rule 53).
 
 24. **Utilities name the goal, and each common use has its direct form.** A call says what it wants, never how the value
     is produced; the how lives once, inside the utility. “A valid idempotency key, any one” is
@@ -222,7 +203,7 @@ code: production, tests, build logic, scripts. The build refuses what a machine 
     1. A receiver that restricts where an extension is available. Module factories extend `ModuleHost` so they are
        offered only where a service declares its modules, never as top-level functions everywhere.
     2. An input a public entry point takes because its role could use it, though today's implementation doesn't
-       ([README.md](README.md), the principle on future change).
+       ([README.md](../README.md), the principle on future change).
 
 28. **Visibility as narrow as the use,** member by member, whatever the container's visibility. The members of a private
     companion are private too.
@@ -264,20 +245,19 @@ code: production, tests, build logic, scripts. The build refuses what a machine 
 34. **“None” is a sealed case, never a null:** `expiry: Expiry = Expiry.Never`, a selector's `All` case, a sort's
     `Unsorted` case. A null says nothing about why it's there.
 
-35. **Types say how they vary.** A type parameter only produced is declared `out` (`Decoder<out MESSAGE>`), one only
-    consumed `in` (`Encoder<in MESSAGE>`), so the compiler accepts every safe use; one both produced and consumed stays
-    invariant (`Codec<VALUE>`). Java sees a varying type as a wildcard, so where Java code overrides a function taking
-    one, the parameter is marked `@JvmSuppressWildcards`. The build reads the compiled classes and refuses a public or
-    internal class's type parameter that could vary but is invariant; the inspection profile shows the same in the IDE.
+35. **Types say how they vary,** in a language that declares variance on the type. A type parameter only produced is
+    declared covariant (`Decoder<out MESSAGE>`), one only consumed contravariant (`Encoder<in MESSAGE>`), so the
+    compiler accepts every safe use; one both produced and consumed stays invariant (`Codec<VALUE>`). The build reads
+    the compiled classes and refuses a public or internal class's type parameter that could vary but is invariant; the
+    inspection profile shows the same in the IDE.
 
-36. **The language's standard types, and another platform's only at the edge of an API that needs them.** Kotlin code
-    uses Kotlin's `Instant`, `Duration` and `Clock`, not Java's `java.time`, and never defines its own type for a
-    concept the standard library has (a project's own `Clock` interface). One concept then has one type, and a value
-    never needs converting between two types for it. Java's types appear only where Java callers see them (a shared
-    API's Java form, a Java facade) or a Java library's call needs them, converted at that edge:
-    `timeout.toJavaDuration()`. What each language's callers see is in
-    [api-and-sdk-design.md](api-and-sdk-design.md), rule 9. The build refuses Java's time types in Kotlin code outside
-    Java facades and a short list of such edges, each with its reason.
+36. **The language's standard types, and another platform's only at the edge of an API that needs them.** Code uses
+    its language's standard types and never defines its own type for a concept the standard library has (a project's
+    own clock interface beside the standard one). One concept then has one type, and a value never needs converting
+    between two types for it. A language sharing a platform with another uses the other's types only where that
+    language's callers see them or a library's call needs them, converted at that edge (Kotlin on the JVM is in
+    [kotlin.md](../languages/kotlin.md)). What each language's callers see is in [api-and-sdk-design.md](../design/api-and-sdk-design.md),
+    rule 9. The build refuses the other platform's types outside a short list of such edges, each with its reason.
 
 37. **A type combining roles delegates to them:**
     `class OrdersUnderTest(writing: OrdersWriting, reading: OrdersReading) : OrdersWriting by writing, OrdersReading by reading`.
@@ -287,10 +267,11 @@ code: production, tests, build logic, scripts. The build refuses what a machine 
 38. **A thing carries what it knows.** A codec knows the type it encodes, so registering it is `register(codec)`, not
     `register(Order::class, codec)`.
 
-39. **Every public type has a companion object,** even an empty one, so factories, codecs and test factories hang off it
-    as extensions and show up when you type the type's name. Implementations are private or internal behind factories
-    on their contract's companion (`fun Transport.Companion.socket(…)`, called as `Transport.socket(…)`). Members hold a
-    type's own behaviour; extensions hold factories, conversions and capability helpers.
+39. **Typing a public type's name offers its factories.** Factories, codecs and test factories are found from the type
+    they make, so they show up as soon as a reader types its name (in Kotlin, on a companion object every public type
+    has; see [kotlin.md](../languages/kotlin.md)). Implementations are private or internal behind factories found from their
+    contract (`Transport.socket(…)`). Members hold a type's own behaviour; extensions hold factories, conversions and
+    capability helpers.
 
 40. **A type's hand-written equality is one block, and whole.** A type that writes `equals` also writes `hashCode` and
     `toString` beside it, all three over the same facts, its one-line overrides together with no blank line between
@@ -312,45 +293,76 @@ code: production, tests, build logic, scripts. The build refuses what a machine 
 
 43. **Expected outcomes are sealed results; exceptions are for bugs.** Inside a system, an expected failure is a case of
     a sealed result, each component's own. At a boundary, one named failure policy catches: it passes the runtime's own
-    fatal failures (running out of memory, say) and the caller's own cancellation on, and translates the rest. In coroutine
-    code that means a cancellation thrown while the caller is no longer active; one thrown while it still is (a timeout, a
-    cancelled task it awaited) is the step's own failure. Blocking code can't be cancelled that way, so there every
-    cancellation is the awaited task's failure. Every broad catch goes
-    through it, and a build check refuses a bare catch of the root exception types anywhere else, because a hand-written
-    catch-all is where fatal failures get swallowed. Anything customer code hands back runs customer code when touched
-    (an exception's message, its text form, equality): describe or compare it only inside the same containment, through
-    one shared helper with a safe fallback such as the class name. A value customer code returns is checked non-null
-    inside that containment, once, in the helper every call goes through, since code in another language can return
-    null whatever the declared type says. What customers see is in
-    [api-and-sdk-design.md](api-and-sdk-design.md).
+    fatal failures (running out of memory, say) and the caller's own cancellation on, and translates the rest. A
+    cancellation that isn't the caller's own (a timeout, a cancelled task it awaited) is the step's own failure (how
+    Kotlin's coroutines tell the two apart is in [kotlin.md](../languages/kotlin.md)). Every broad catch goes through it, and a
+    build check refuses a bare catch of the root exception types anywhere else, because a hand-written catch-all is
+    where fatal failures get swallowed. In a product that runs customer code in its process, anything customer code
+    hands back runs customer code when touched (an exception's message, its text form, equality): describe or compare
+    it only inside the same containment, through one shared helper with a safe fallback such as the class name. A
+    value customer code returns is checked against what its type promises (not null, say) inside that containment,
+    once, in the helper every call goes through, since the compiler can't vouch for code it didn't compile. What
+    customers see is in [api-and-sdk-design.md](../design/api-and-sdk-design.md).
 
-44. **Experimental and incubating language features may be used.** Their warnings are turned off once, centrally (the
-    compiler opt-ins in the build conventions and the inspection profile), never at a call site.
+44. **Experimental and incubating language features may be used.** Their warnings are turned off once, centrally (in
+    the build conventions and the inspection profile), never at a call site.
 
 ## Files and packages
 
 45. **A module's public surface reads like a table of contents:** one top-level type per file, named after it, with its
     factories and extensions in the same file.
 
-46. **Small files, split by concept.** The build refuses a main source file over a line limit (we use 500). A closed
-    hierarchy whose cases nest stays in one file, because the language declares nested classes only in the outer body,
-    so its cases take as few lines as the rules allow. An open family's members each take a file of their own, in
-    their part. Test files split by concept too, one concept's behaviours per test class, though the build doesn't
-    count their lines. A file reaching the limit is a signal to split it, never a reason to bend its tests or move code
-    out piecemeal.
+46. **Small files, split by concept.** The build refuses a main source file over the project's line limit (500 lines
+    is a good default). A closed hierarchy whose cases nest stays in one file, because the language declares nested
+    classes only in the outer body, so its cases take as few lines as the rules allow. An open family's members each
+    take a file of their own, in their part. Test files split by concept too, one concept's behaviours per test class,
+    though the build doesn't count their lines. A file reaching the limit is a signal to split it, never a reason to
+    bend its tests or move code out piecemeal.
 
 47. **Packages are parts, at every level, under a prefix each module owns.** A package groups what changes together, as
     a module does. The core of a module sits at its root package, each coarse logical part is a package under it, and a
-    package that grows flat splits into its parts at any depth; the build refuses a package over a file limit (we use
-    25) and says to split it. No package, and no prefix, belongs to two modules, so a package name says which module
-    it comes from. What customers import is the exception: short prefixes that change only when the API changes, never
-    when a folder moves.
+    package that grows flat splits into its parts at any depth; the build refuses a package over the project's file
+    limit (25 files is a good default) and says to split it. No package, and no prefix, belongs to two modules, so a
+    package name says which module it comes from. What customers import is the exception: short prefixes that change
+    only when the API changes, never when a folder moves.
 
-48. **A blocking call never returns a resource across a point where the caller can be cancelled.** It hands what it
+## Failures and concurrency
+
+48. **Everything that can fail comes before the first change others can see.** Validating, size arithmetic, allocating
+    and copying come first. The new state is prepared to one side, then published in one step, so a refusal or an
+    out-of-memory error leaves the old state whole and usable. A test injects the failure and then uses the object
+    again. The publishing step itself cannot fail, and a step that must always complete, such as releasing what was
+    taken or closing, completes in `finally`. Where a failure genuinely can't be rolled back (running out of memory for
+    small bookkeeping, say), one process-wide policy handles it, never a special case per component.
+
+49. **Arithmetic on sizes can't wrap, and a shared count changes by deltas.** Size and capacity arithmetic uses exact
+    operations, or compares a request against what remains instead of summing. A shared count changes by applying
+    one's own delta under its lock, never by writing a total computed earlier, which would lose a concurrent change.
+
+50. **Closing several things attempts every close,** keeps the first failure and suppresses the later ones onto it,
+    through one shared helper rather than a loop written at each site.
+
+51. **What a unit of work registers takes effect only when the unit commits.** Listeners, subscriptions and handles are
+    staged, so a unit that is undone is dropped without running anything, least of all customer code. A cleanup step
+    that runs after a rollback is a mechanism to remove, not to guard.
+
+52. **Notices to listeners go through one serial queue,** so a listener whose callback causes a change hears of it
+    after it returns, never re-entered.
+
+53. **A bounded wait ends on its own remaining bound,** counted from its own start, so it ends even when the clock it
+    was given stands still; it never restarts the whole wait after a wake-up. Its elapsed time is measured on the
+    runtime's monotonic clock, inside the one shared wait helper and nowhere else. Its last check, past the bound or
+    after an interruption, reads the awaited state directly and never waits again, not even for zero time: a
+    zero-time wait can report “not yet” for something that already happened.
+
+54. **Interrupting a stop or a close never skips its bounded steps.** Where the runtime can interrupt a waiting thread,
+    a stop finishes its bounded steps and keeps the interruption for its caller (on the JVM, by restoring the thread's
+    interrupt flag when it returns). That holds only for stop steps, chosen by the caller through their own entry
+    point: an interruption thrown by a step that publishes or applies something is still that step's failure, never
+    read as success.
+
+55. **A blocking call never returns a resource across a point where the caller can be cancelled.** It hands what it
     acquired (a connection, a statement, a cursor, a file) to an owner whose `finally` already covers it, through one
     atomic slot that both sides swap. Otherwise a caller cancelled while the call runs throws instead of receiving the
-    result, and nothing ever releases what was acquired:
-    `val c = withContext(io) { pool.connection }; try { … } finally { c.close() }` leaks a connection whenever the
-    cancellation lands during `pool.connection`. Write
-    `val slot = AtomicReference<Connection?>(); try { withContext(io) { slot.set(pool.connection) }; … } finally { slot.getAndSet(null)?.close() }`
-    instead, and test a cancellation at each hand-over.
+    result, and nothing ever releases what was acquired. Test a cancellation at each hand-over. The Kotlin form, with
+    `withContext`, is in [kotlin.md](../languages/kotlin.md).

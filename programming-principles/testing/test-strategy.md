@@ -113,7 +113,7 @@ arrange-act-assert, factories, assertions) is in [test-style.md](test-style.md).
     implementation: slow, failing or lost calls; faults at a named phase; a clock the test moves; a seed; what the app
     asked. The SDK's contract and its implementations know nothing of testing. The only stand-ins are for platform
     features a test environment lacks. Test kits for code customers write are in
-    [api-and-sdk-design.md](api-and-sdk-design.md).
+    [api-and-sdk-design.md](../design/api-and-sdk-design.md).
 
 ## Reproducible, fast, honest
 
@@ -147,7 +147,9 @@ arrange-act-assert, factories, assertions) is in [test-style.md](test-style.md).
     signature that throws `TODO("not implemented yet")`, never an in-memory stand-in or logic written for the test. A
     test reaching such code is aborted, not failed, by an extension every test task runs, and the build prints these
     separately (“not implemented yet: N”). Red then means broken, never unbuilt, and a test is disabled only for another
-    reason, which it states.
+    reason, which it states. A real in-memory implementation behind the real contract, passing the same
+    specifications, is code built, not a stand-in (an SDK under a UI starts that way,
+    [uis-over-an-sdk.md](../design/uis-over-an-sdk.md)); a fake that decides nothing is not.
 
 21. **Fast, granular tests inform the work; long runs only confirm.** Every fix and feature comes with the fastest test
     that proves it: a unit test, a randomised model check, deterministic fault staging (a message dropped at a named
@@ -160,12 +162,13 @@ arrange-act-assert, factories, assertions) is in [test-style.md](test-style.md).
     own isolated tests, never folded into behaviour tests.
 
 22. **The everyday check stays fast and needs no containers.** It runs library, contract and customer specifications,
-    and system tests in one process and on a simulated cluster. Each slower kind has a source set and a task of its own,
-    which the everyday check compiles but never runs. The full gate before a push runs budgets and short simulations,
-    because a promise that never gates rots. Benchmarks measure and never gate; fuzzing searches outside the gate, but
+    and system tests in one process (and on a simulated cluster, where the product has one). Each slower kind has a
+    source set and a task of its own, which the everyday check compiles but never runs. The full gate runs every
+    promise that gates (budgets, short simulations where the product has them), because a promise that never gates
+    rots; when it runs is in [build-and-checks.md](../code/build-and-checks.md), rule 7. Benchmarks measure and never gate; fuzzing searches outside the gate, but
     every test run replays each fuzz target's saved inputs, so a fixed finding stays fixed. Test classes run in
     parallel, a class's tests one after another, each under a default timeout that dumps the threads when it expires.
-    Commands are in [build-and-checks.md](build-and-checks.md).
+    Commands are in [build-and-checks.md](../code/build-and-checks.md).
 
 ## Levels and kinds
 
@@ -176,8 +179,8 @@ arrange-act-assert, factories, assertions) is in [test-style.md](test-style.md).
     | Library tests | Pure code, on literal values | `NameTests` |
     | Contract specifications | One component as a black box, run by every implementation: an in-memory one where cheap, and the real one | `TransportSpecification`, run by the in-memory and socket transports |
     | Customer specifications | What customers write, with test utilities to run it without the product; our own implementations pass the same ones | `KeyCodecSpecification`, run by our codecs and by an example's |
-    | System tests | The product used as customers use it, through its public API; the only tests crossing components. One specification runs on each setup (embedded, remote, clustered) at each depth (in this process, as separate processes, on the built image) | `SystemSpecification`, with one runner per setup and depth |
-    | Compatibility | An adapter behaves as the product it adapts: the same specifications run against both | `UnknownConfigurationSpecification`, one runner per product |
+    | System tests | The product used as customers use it, through its public API; the only tests crossing components. One specification runs on each way the product is deployed, at each depth (in this process, as separate processes, on the built image) | `SystemSpecification`, with one runner per deployment and depth |
+    | Compatibility, where the product adapts another | An adapter behaves as the product it adapts: the same specifications run against both | `UnknownConfigurationSpecification`, one runner per product |
     | Smoke journeys | The whole product end to end, as people use it, a handful in all | signing up, using each main feature once, deleting the account |
 
 24. **Distributed tests go after what trips distribution:** membership, partitions moving, members dying, messages lost,
@@ -233,30 +236,27 @@ arrange-act-assert, factories, assertions) is in [test-style.md](test-style.md).
     | A driven port | What the code using the port relies on, on every implementation, plus what only the real dependency shows, including the dependency failing |
     | The application's use cases | Each use case's promises: idempotency, ordering, and what a refusal changed |
     | A driving adapter | The adapter as deployed, from outside (28) |
-    | An adapter's messages | Each message's codec against the message codec specification, bytes pinned case by case ([compatibility-and-wire-formats.md](compatibility-and-wire-formats.md)) |
+    | An adapter's messages | Each message's codec against the message codec specification, bytes pinned case by case ([compatibility-and-wire-formats.md](../design/compatibility-and-wire-formats.md)) |
     | A slice's module | Its wiring, serving a call through each driving adapter |
-    | Packaging | A packaged product passing the gateway's specifications, including what it refuses to start on |
-    | A client facade | The facade called as customers call it, on a stubbed gateway: each call reaches the gateway encoded, each answer decoded, a failure becomes the customer's exception, an answer arriving later, a cancelled call |
-    | A client transport | Its specification against a stand-in server on loopback: answered, refused, an unknown reason, nothing reachable, a timeout, a dropped connection, an answer from a later version |
     | A test kit | Its own promises: faults at a phase, a movable clock, a stub answering as stubbed; kits in each customer language behave alike |
     | Settings | Declared by the component reading them, resolved with their sources |
-    | System tests | The product as customers use it, on each setup, with distribution faults judged by guarantee checks |
-    | End-to-end contract | The gateway's specifications against real deployments: remote, clustered, a process of its own |
-    | Compatibility | An adapter against the product it adapts; the adapted product's own suite against a known-failures ratchet |
+    | System tests | The product as customers use it, on each way it's deployed, with distribution faults, where it's distributed, judged by guarantee checks |
+    | Compatibility, where the product adapts another | An adapter against the product it adapts; the adapted product's own suite against a known-failures ratchet |
     | Image security | No known vulnerability in what ships |
     | Build logic | Each rule on literal inputs; each convention in a real build |
     | Structure and style checks | Each rule on literal inputs, and once in a real build |
     | Concurrency | A thread-safe type is linearisable: whatever threads call at once, each answer is one a sequential model would give. Quick in every run, deep in the full gate |
-    | Micro-benchmarks | Time and bytes per operation on a hot path; measure, never gate ([performance.md](performance.md)) |
+    | Micro-benchmarks | Time and bytes per operation on a hot path; measure, never gate ([performance.md](../code/performance.md)) |
     | Budgets | Bytes a call allocates and an entry holds stay under a promised line; they gate |
-    | Seeded simulations | Guarantees across seeded fault schedules, every thread on one driving thread in an order drawn from the seed, with a clock that moves only as work runs; each case one seed, named with how to replay it |
-    | Fault injection across processes | Real crashes and cut links: a process killed, a relay in front of each member cut or held |
+    | Fault injection across processes | Real crashes and cut links: a process killed, a link between processes cut or held |
     | Fuzzing | Decoders, on inputs nobody thought of, never failing except by refusing; saved inputs replayed every run |
-    | Macro benchmarks against a baseline | Speed relative to a baseline product or engine, per workload, as ratios |
 
-30. **Performance tests live in a `performance` module beside what they measure,** so the implementation's build carries
-    none of their tools (a benchmark harness, a memory-layout library, a slow test task). Benchmarks that measure and
-    budgets that gate sit in the component's `test/performance` module, next to its specification and test kit, and
+    A project adds the kinds its own shape needs (a client's facade and transport, say), each with its exemplar, in its
+    own principles.
+
+30. **Performance tests live in a `test/performance` module beside what they measure,** so the implementation's build
+    carries none of their tools (a benchmark harness, a memory-layout library, a slow test task). Benchmarks that
+    measure and budgets that gate sit in the component's `test` folder, next to its specification and test kit, and
     reach the implementation only through its public factories, as the product does: `OrdersUseCases.create(…)`, never
     an internal class. Where a component has several implementations (storage engines), one performance module
     measures them all, side by side.
@@ -286,4 +286,3 @@ arrange-act-assert, factories, assertions) is in [test-style.md](test-style.md).
     a new test, at the level where it belongs ([Levels and kinds](#levels-and-kinds)); some overlap across levels is
     fine, slow tests become fast ones, and code that resists a good test changes until it doesn't. A behaviour leaves
     the old suite only when a new test pins it, and the old suite is deleted only when nothing in it is left unpinned.
-    Other work pauses during the migration, so the target doesn't move under it.
