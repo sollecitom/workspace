@@ -103,7 +103,7 @@ How the work runs (lead's decision, 29 December 2026, after the machine overload
    4. J: J5 waits on Pulsar step 7's landing; J9 and J10 wait on F and land separately from the API-records steps.
    5. Next after the Pulsar landing (rule 29: problems our change introduced): escape and cap the cause inside `PulsarClientUnsupported`'s message (broker text can reach /readiness and the log); align the Netty modules Pulsar v5 brings (4.2.21 beside 4.2.22); K9's problem types back to data classes. Then J5 and J10 (with J9) on the Pulsar and SQL code, and API records steps 2–4 (owner: continue).
    6. Parked by the owner (rule 29): K-a, K2, K3, K7, K8, K10, K12 and F2, with what I'd do in ../backlog-parked.md.
-   7. Waiting on the owner: K-a (the lead now recommends a cap on values per request body instead, with numbers in ../backlog-k-design.md); the default Pulsar receive queue (1,000 recommended); keeping 22 definitional data classes (one sentence in compatibility rule 7); whether to disable the DebugMate plugin; posting the json-sKema report (../json-skema-fatal-masking-upstream.md).
+   7. Owner decisions, 30 December 2026: the default receive queue stays 1,000 per segment; non-security plugins disabled (DebugMate among them); the data-class rule doesn't apply here (K5 dropped); API records continue. Waiting on the owner: posting the json-sKema report (../json-skema-fatal-masking-upstream.md).
 8. **How the work runs:** one heavy job at a time, started only while the one-minute load is below 25 (owner, 29 December 2026: build less, one build at a time, build once at the end of each batch); other agents share the machine.
 
 | Change | Contents | Repo | Status |
