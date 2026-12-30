@@ -77,6 +77,10 @@
    `publish-if-changed.sh`, can't publish past a stale record, whatever ran before it.
 5. **A published module without the Kotlin JVM plugin is refused** with a named problem, since it would otherwise
    publish with no record.
+6. **A published module with no main code is skipped:** the comparison runs `onlyIf` the module has Kotlin or Java main
+   sources (read as a file tree when the task runs). acme-schema-catalogue's four modules publish only resources, its
+   schemas, so they get no record, as compatibility rules 1 to 5 govern them. Once such a module gains a class, the
+   comparison runs and fails on the missing record, naming the update task, so code can't slip in unrecorded.
 
 ### Bootstrap: the folder condition
 
@@ -96,7 +100,8 @@
    `diff -r api-records build/api-records` shows every change at once. It's never committed. It's configuration-cache
    compatible: its inputs and outputs are files and providers, with no `Project` at execution time.
 3. **`checkApiRecordOrphans`**, wired into `check`, fails when `api-records/` holds a record for a module that's gone
-   or no longer published, naming it and the update task.
+   or no longer published, naming it and the update task. It ignores `api-records/kotlin-version`, which belongs to no
+   module.
 
 ### Kotlin upgrades
 
@@ -147,8 +152,9 @@ It can't see these source breaks:
    folder and the records.
 4. Where the folder exists, a published module without its record fails.
 5. A record whose module was deleted, or is no longer published, fails `checkApiRecordOrphans`, and
-   `updateApiRecords` deletes it.
-6. An unpublished module gets no record, and a published module without the Kotlin plugin is refused.
+   `updateApiRecords` deletes it. `api-records/kotlin-version` is never reported.
+6. An unpublished module gets no record, and a published module without the Kotlin plugin is refused. A published
+   module with only resources passes with no record, and fails, naming the missing record, once it gains a class.
 7. The record sits at the root path that mirrors the module's.
 8. What the record pins:
    1. an `internal` declaration stays out, and an `@PublishedApi internal` one stays in;
@@ -156,7 +162,9 @@ It can't see these source breaks:
    3. an added default parameter shows;
    4. a companion extension shows;
    5. a new sealed subclass shows as an addition;
-   6. `@JvmOverloads` shows its overloads.
+   6. `@JvmOverloads` shows its overloads;
+   7. a constructor kept as `@Deprecated(level = DeprecationLevel.HIDDEN)`, and its `$default` synthetic, stay in the
+      record, so removing one fails (the K5 sweep's way of adding a property relies on it).
 9. A comparison failing after a Kotlin version change says so.
 10. `writeApiRecords` and the comparison run with the configuration cache on, and the cache entry is reused when
     nothing changed.
@@ -177,7 +185,8 @@ It can't see these source breaks:
 1. **Every API change needs an update step,** and a stale record fails the build and publication until it's accepted.
 2. **Kotlin upgrades become a batch** across producers (above).
 3. **A repository without records isn't compared** until step 4, but validation runs, so step 4 is a small change.
-4. **acme-schema-catalogue** gets no record: compatibility rules 1 to 5 govern its schemas.
+4. **acme-schema-catalogue** gets no record: its modules have no main code, so the comparison skips them, and
+   compatibility rules 1 to 5 govern its schemas.
 5. **The J9 and J10 sequence:** this touches the same convention plugins as J9. Whichever lands second rebases.
 
 ### Review
