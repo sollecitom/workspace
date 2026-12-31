@@ -600,8 +600,13 @@ remove_stale_accepted_vulnerabilities() {
     printf '  %s\n' "${messages[@]}" >> "$pipeline_update_summary_file"
 }
 
+# The repo's update summary. A repo whose verified JDK can't be found fails the run, reported, as a recipe would, rather than showing an empty summary.
 collect_module_summary() {
     if [ -x ./gradlew ]; then
+        if ! workspace_jdk_environment "$PWD" >/dev/null; then
+            echo "Couldn't collect the update summary of $module on its JDK version (see above)" >&2
+            exit 1
+        fi
         WORKSPACE_UPDATE_EVENTS_FILE="$workspace_events_file" with_workspace_jdk "$PWD" ./gradlew -q updateSummary 2>/dev/null \
             | sanitize_gradle_output \
             | grep -Ev '^(retries|retryBackOffMs): ' || true
@@ -1171,7 +1176,7 @@ run_module_pipeline() {
                 ;;
             publish)
                 summary_file=""
-                if [ -n "$jdk_candidate" ]; then jdk_published_on_candidate=1; fi
+                case " ${WORKSPACE_PRODUCERS:-} " in *" $module "*) [ -z "$jdk_candidate" ] || jdk_published_on_candidate=1 ;; esac
                 run_module_publish "$module"
                 ;;
             push)
@@ -1311,7 +1316,7 @@ run_execute_pipeline() {
 
     if pipeline_includes_step update "${steps[@]}"; then
         if ! take_lock "$update_lock"; then
-            echo "Another \`just update-workspace\` is running (process $(readlink "$update_lock")); rerun once it finishes" >&2
+            echo "Another \`just update-workspace\` is running (see above); rerun once it finishes" >&2
             exit 1
         fi
         recover_interrupted_jdk_move

@@ -175,7 +175,8 @@ put_back_original() {
     fi
 }
 
-# Keeps the original of a file the restore leaves alone, and reports both.
+# Keeps the original of a file the restore leaves alone, and reports both. An original an earlier run kept for the same file stays as it is: this one goes
+# beside it, under a name of its own.
 keep_original_left_alone() {
     local repo="$1"
     local target="$2"
@@ -184,7 +185,8 @@ keep_original_left_alone() {
     local original="$5"
     local kept
 
-    kept="$jdk_move_originals_dir/$repo/$(printf '%s' "$target" | tr '/.' '__')${key:+_$key}.original"
+    kept="$jdk_move_originals_dir/$repo/$(printf '%s' "$target" | tr '/.' '__')${key:+_$key}"
+    if [ -e "$kept.original" ]; then kept="$kept.$(date -u +%Y%m%dT%H%M%SZ).$$.original"; else kept="$kept.original"; fi
     mkdir -p "$(dirname "$kept")"
     if [ "$presence" = present ]; then cp "$original" "$kept"; else printf '(the file had no %s before the move)\n' "${key:-content}" > "$kept"; fi
     if [ "$target" = "$daemon_jvm_properties_path" ]; then

@@ -4,7 +4,7 @@
 # cask to a new major uninstalls the old one. Gradle's own JDK download and detection stay off: the workspace runs Gradle on these installs (workspace_jdk_home).
 #
 # install_workspace_jdk returns 0 when the build is installed, 3 when an archive, a signature or the key fails verification (nothing is installed, and the
-# caller stops), 4 when Adoptium can't be reached, and 1 for anything else.
+# caller stops), 4 when Adoptium or GitHub can't be read, and 1 for anything else.
 #
 # Sourced by ensure-workspace-requirements.sh, workspace.sh and run-license-audit.sh, after jdk-version.sh.
 
@@ -134,15 +134,20 @@ jdk_is_release() {
         && [ "$(jdk_release_file_value "$home" OS_ARCH)" = "$architecture" ]
 }
 
-# When GitHub says the release's archive was uploaded, in epoch seconds; nothing when it can't tell. An archive uploaded again restarts its age.
+# When GitHub says the release's archive was uploaded, in epoch seconds; nothing when the release it reads doesn't say. Returns 4 when GitHub can't be read
+# (offline, or over its limit on requests). An archive uploaded again restarts its age.
 github_asset_published_epoch() {
     local major="$1"
     local release="$2"
     local asset="$3"
     local tag="${2//+/%2B}"
+    local response
 
-    "${https_only_curl[@]}" "https://api.github.com/repos/adoptium/temurin$major-binaries/releases/tags/$tag" 2>/dev/null \
-        | jq -r --arg asset "$asset" 'try (.assets[] | select(.name == $asset) | .updated_at | fromdateiso8601 | floor | tostring) catch empty' 2>/dev/null | head -n 1
+    response=$("${https_only_curl[@]}" "https://api.github.com/repos/adoptium/temurin$major-binaries/releases/tags/$tag" 2>/dev/null) \
+        || return "$jdk_source_unreachable"
+    printf '%s\n' "$response" \
+        | jq -r --arg asset "$asset" '[.assets[]? | select(.name == $asset) | .updated_at | try (fromdateiso8601 | floor | tostring) catch empty] | first // empty' \
+            2>/dev/null || return "$jdk_source_unreachable"
 }
 
 # The folder a release installs into.
@@ -190,6 +195,11 @@ workspace_jdk_home() {
 # Keeps Gradle off every JDK but the one it's given: detection of other JDKs (including those Gradle provisioned before) is off both for the client choosing the
 # daemon's JDK, through a system property in GRADLE_OPTS, and for the build's toolchains, through a Gradle property in the environment.
 readonly gradle_auto_detect_off="org.gradle.java.installations.auto-detect=false"
+# Gradle hands a build to any idle daemon whose JDK meets the daemon file's criteria, whichever JDK install it runs on, so a daemon an IDE or a hand-run
+# ./gradlew started on another JDK of the same major could serve the workspace's builds. The workspace's Gradle processes keep a daemon registry of their
+# own, where only daemons they started, on the workspace's installs, are found.
+readonly gradle_daemon_registry="org.gradle.daemon.registry.base"
+gradle_daemons_dir="$workspace_root/.workspace-run-state/gradle-daemons"
 
 # The environment, one VARIABLE=value per line, that runs a command on the workspace's verified install of the JDK version the repo in the given directory
 # names, and nothing else. It goes on the processes the workspace starts, never on your shell.
@@ -199,7 +209,8 @@ workspace_jdk_environment() {
 
     version=$(daemon_jdk_version "$repo_dir") || return 1
     java_home=$(workspace_jdk_home "$version") || return 1
-    printf '%s\n' "JAVA_HOME=$java_home" "GRADLE_OPTS=${GRADLE_OPTS:+$GRADLE_OPTS }-D$gradle_auto_detect_off" "ORG_GRADLE_PROJECT_$gradle_auto_detect_off"
+    printf '%s\n' "JAVA_HOME=$java_home" "GRADLE_OPTS=${GRADLE_OPTS:+$GRADLE_OPTS }-D$gradle_auto_detect_off -D$gradle_daemon_registry=$gradle_daemons_dir" \
+        "ORG_GRADLE_PROJECT_$gradle_auto_detect_off"
 }
 
 # Runs a command in the environment workspace_jdk_environment gives for the repo in the given directory.
@@ -223,7 +234,7 @@ install_workspace_jdk() {
     local status
 
     if ! take_lock "$jdk_install_lock"; then
-        echo "Another JDK install is running ($jdk_install_lock); rerun once it finishes" >&2
+        echo "Another JDK install is running (see above); rerun once it finishes" >&2
         return 1
     fi
     choose_and_install_jdk_build "$major" && status=0 || status=$?
@@ -254,18 +265,27 @@ choose_and_install_jdk_build() {
 }
 
 # The newest build that may be installed, as "release link signature-link": old enough by both Adoptium's time and GitHub's upload time of its archive (the
-# later counts), or allowed by an override. Prints a line for each newer build held back.
+# later counts), or allowed by an override. A build no newer than the newest the workspace installed is never installed, so GitHub isn't asked about it.
+# Prints a line for each newer build held back; returns 4 when GitHub can't be read about a build that would be installed.
 adoptable_jdk_build() {
     local major="$1"
     local builds="$2"
-    local release published link signature_link uploaded age_hold status
+    local release published link signature_link uploaded age_hold status newest
 
+    newest=$(installed_jdk_releases "$major" | tail -n 1)
     while read -r release published link signature_link; do
         [ -n "$release" ] || continue
         age_hold=$(jdk_release_age_hold "$major" "$release" "$published") && status=0 || status=$?
         [ "$status" -ne 2 ] || return 1
+        if [ "$status" -eq 0 ] && [ -n "$newest" ] && [ "$(printf '%s\n%s\n' "$release" "$newest" | sort -V | tail -n 1)" = "$newest" ]; then
+            printf '%s %s %s\n' "$release" "$link" "$signature_link"
+            return 0
+        fi
         if [ "$status" -eq 0 ]; then
-            uploaded=$(github_asset_published_epoch "$major" "$release" "${link##*/}")
+            if ! uploaded=$(github_asset_published_epoch "$major" "$release" "${link##*/}"); then
+                echo "GitHub can't be read, so when the archive of JDK build $release was uploaded is unknown" >&2
+                return "$jdk_source_unreachable"
+            fi
             if ! [[ "$uploaded" =~ ^[0-9]+$ ]]; then
                 echo "Holding back JDK build $release (GitHub doesn't say when its archive was uploaded, so its age is unknown)" >&2
                 continue
@@ -304,8 +324,19 @@ install_verified_jdk_release() {
         # blocks the next install.
         printf 'release=%s\nmajor=%s\npath=%s\nsigning-key=%s\n' "$release" "$major" "$folder" "$fingerprint" > "$(jdk_install_marker "$release").tmp"
         mv "$(jdk_install_marker "$release").tmp" "$(jdk_install_marker "$release")"
-        mv "$unpacked/$release" "$folder"
-        echo "Installed JDK $release in $folder, verified against the JDK signing key $fingerprint"
+        # A folder made where the install goes since it was cleared would take the JDK inside it instead: that refuses, dropping the marker.
+        if ! mv "$unpacked/$release" "$folder"; then
+            status=1
+        elif [ -e "$folder/$release" ]; then
+            rm -rf "$folder/$release"
+            status=1
+        fi
+        if [ "$status" -ne 0 ]; then
+            rm -f "$(jdk_install_marker "$release")"
+            echo "Failed to move JDK $release into $folder (something else is there now); nothing was installed" >&2
+        else
+            echo "Installed JDK $release in $folder, verified against the JDK signing key $fingerprint"
+        fi
     fi
     rm -rf "$downloads" "$unpacked"
     return "$status"

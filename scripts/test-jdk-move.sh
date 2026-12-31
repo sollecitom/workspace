@@ -18,6 +18,9 @@ pin27="example/java:27-jre-x@$digest27"
 key="0123456789ABCDEF0123456789ABCDEF01234567"
 case "$(uname -m)" in arm64|aarch64) architecture=aarch64 ;; *) architecture=x64 ;; esac
 
+producers="svc1 lib2 lib3"
+detection_off="-Dorg.gradle.java.installations.auto-detect=false -Dorg.gradle.daemon.registry.base=$ws/.workspace-run-state/gradle-daemons"
+
 fail() { echo "FAILED: $1" >&2; failures=$(( failures + 1 )); }
 
 fresh() {
@@ -126,7 +129,7 @@ install() {
 home_of() { printf '%s\n' "$sandbox/Library/Java/JavaVirtualMachines/temurin-$1.0.1+1.jdk/Contents/Home"; }
 
 run() {
-    output=$( cd "$ws" && GRADLE_OPTS= HOME="$sandbox" GRADLE_USER_HOME="$sandbox/gradle-home" PATH="$sandbox/shims:$PATH" WORKSPACE_PRODUCERS="svc1 lib2 lib3" bash scripts/workspace.sh execute "$modules" "$@" 2>&1 )
+    output=$( cd "$ws" && GRADLE_OPTS= HOME="$sandbox" GRADLE_USER_HOME="$sandbox/gradle-home" PATH="$sandbox/shims:$PATH" WORKSPACE_PRODUCERS="$producers" bash scripts/workspace.sh execute "$modules" "$@" 2>&1 )
     exit_code=$?
 }
 
@@ -143,12 +146,12 @@ logged "svc1 update-all 27" && logged "lib2 update-all 27" && logged "lib3 updat
 [ "$(pin)" = "$pin27" ] || fail "the service pins an image on the candidate: $(pin)"
 [ ! -e "$ws/.workspace-run-state/jdk-move" ] || fail "a committed move leaves no backups"
 grep -q 'example/27' "$ws/svc1/gradle/gradle-daemon-jvm.properties" || fail "the daemon file Gradle wrote for the candidate is the one each repo takes"
-grep -qx "lib2 update-all 27 $(home_of 27) -Dorg.gradle.java.installations.auto-detect=false 1" "$sandbox/environments.log" || fail "a recipe runs on the verified install of its repo's JDK version, with detection of other JDKs off: $(cat "$sandbox/environments.log")"
+grep -qx "lib2 update-all 27 $(home_of 27) $detection_off 1" "$sandbox/environments.log" || fail "a recipe runs on the verified install of its repo's JDK version, with detection of other JDKs off and a daemon registry of the workspace's own: $(cat "$sandbox/environments.log")"
 case "$output" in *"Every listed repo moved from JDK 25 to JDK 27"*) ;; *) fail "the move commits once the module loop finishes: $output" ;; esac
 
 # Before the move commits, each repo's processes run on its own JDK version: a repo not moved yet stays on the current one.
 fresh; echo any > "$ws/lib3/.fail/update-all"; run update build
-grep -qx "lib2 build 25 $(home_of 25) -Dorg.gradle.java.installations.auto-detect=false 1" "$sandbox/environments.log" || fail "the rerun runs on the current JDK version's install: $(cat "$sandbox/environments.log")"
+grep -qx "lib2 build 25 $(home_of 25) $detection_off 1" "$sandbox/environments.log" || fail "the rerun runs on the current JDK version's install: $(cat "$sandbox/environments.log")"
 
 # A candidate Gradle can't write a daemon file for is held back, and the run carries on, with every repo on the current JDK version.
 fresh; touch "$ws/svc1/.fail/updateDaemonJvm"; run update build
@@ -173,8 +176,11 @@ case "$output" in *"Holding back JDK 27: the daemon file has uncommitted changes
 # A second update while one runs refuses, touching nothing; a lock its owner left behind is taken over.
 fresh; mkdir -p "$ws/.workspace-run-state" && ln -s "$$" "$ws/.workspace-run-state/update.lock"; run update build
 [ "$exit_code" -ne 0 ] && ! logged "requirements update " || fail "a second update refuses before anything else"
-case "$output" in *"Another \`just update-workspace\` is running (process $$)"*) ;; *) fail "the running update is named: $output" ;; esac
-rm "$ws/.workspace-run-state/update.lock" && ln -s 999999 "$ws/.workspace-run-state/update.lock"; run update build
+case "$output" in *"The lock $ws/.workspace-run-state/update.lock is held by process $$, which is still running"*"Another \`just update-workspace\` is running"*) ;; *) fail "the running update and its lock are named: $output" ;; esac
+rm "$ws/.workspace-run-state/update.lock" && ln -s 999999 "$ws/.workspace-run-state/update.lock" && ln -s "$$" "$ws/.workspace-run-state/update.lock.takeover"; run update build
+[ "$exit_code" -ne 0 ] && [ "$(readlink "$ws/.workspace-run-state/update.lock")" = 999999 ] || fail "a lock another run is taking over is refused, left as it is: $exit_code"
+case "$output" in *"Another process is taking over the lock $ws/.workspace-run-state/update.lock"*"delete $ws/.workspace-run-state/update.lock.takeover"*) ;; *) fail "a takeover under way is named, with its guard: $output" ;; esac
+rm "$ws/.workspace-run-state/update.lock.takeover"; run update build
 [ "$exit_code" -eq 0 ] && [ ! -e "$ws/.workspace-run-state/update.lock" ] || fail "a lock left by an exited update is taken over, and dropped at the end: $exit_code"
 
 # A run without both an update and a build moves nothing.
@@ -217,6 +223,14 @@ fresh; echo 27 > "$ws/lib2/.fail/publish"; run update build publish
 case "$output" in *"add \`jdk 27 YYYY-MM-DD reason\`"*"run \`just build-workspace\` to publish them again on JDK 25"*) ;; *) fail "a failed publish names the hold and says to publish again: $output" ;; esac
 fresh; echo 27 > "$ws/lib3/.fail/publish"; run update build publish
 [ "$exit_code" -ne 0 ] && [ "$(daemon_versions)" = "25 25 25 " ] || fail "a failed publish in the last repo puts every repo back: $exit_code $(daemon_versions)"
+fresh; producers="lib3"; echo 27 > "$ws/lib2/.fail/publish"; run update build publish; producers="svc1 lib2 lib3"
+[ "$exit_code" -ne 0 ] && [ "$(daemon_versions)" = "25 25 25 " ] || fail "a failed publish of a repo that isn't a producer puts every repo back: $exit_code"
+case "$output" in *"build-workspace"*) fail "only a producer published on the candidate asks to publish again: $output" ;; esac
+
+# A repo whose verified JDK can't be found when its update summary is collected fails the run, saying so, rather than showing an empty summary.
+fresh; printf '#!/usr/bin/env bash\nrm %s/.workspace-run-state/jdk-installs/jdk-25.0.1+1.marker\n' "$ws" > "$ws/lib2/.recipes/update-all" && chmod +x "$ws/lib2/.recipes/update-all"; run update
+[ "$exit_code" -ne 0 ] || fail "a summary that can't run on its JDK fails the run"
+case "$output" in *"No verified install of JDK 25"*"Couldn't collect the update summary of lib2 on its JDK version"*) ;; *) fail "a summary that can't run on its JDK is reported: $output" ;; esac
 fresh; mkdir -p "$ws/tools/gradle" && cp "$ws/lib2/gradle/gradle-daemon-jvm.properties" "$ws/tools/gradle/" && printf '#!/usr/bin/env bash\nexit 1\n' > "$ws/tools/gradlew" && chmod +x "$ws/tools/gradlew"; run update build license-audit
 [ "$exit_code" -ne 0 ] && [ "$(daemon_versions)" = "25 25 25 " ] || fail "a failed licence audit puts every repo back: $exit_code $(daemon_versions)"
 
@@ -250,6 +264,15 @@ report=$(restore_jdk_move_entries 2>&1)
 kept="$ws/.workspace-run-state/jdk-move-originals/svc1/gradle_gradle-daemon-jvm_properties.original"
 case "$report" in *"gradle/gradle-daemon-jvm.properties in svc1 changed since the update wrote it; left as is. Its original is kept in $kept. Fix $daemon_file by hand"*) ;; *) fail "a file left alone is reported, naming its kept original, saying to fix it by hand: $report" ;; esac
 [ "$(cat "$kept")" = "$original" ] || fail "the original of a file left alone is kept"
+
+# A later run leaving the same file alone again keeps the earlier original as it is, and keeps its own beside it, named.
+printf '%s\n' "$original" > "$daemon_file" && echo "an earlier original" > "$kept" && mkdir -p "$jdk_move_dir" && sed 's/25/27/' "$daemon_file" > "$jdk_candidate_daemon_file"
+move_repo_to_jdk_candidate svc1 && echo "toolchainVersion=26" > "$daemon_file"
+report=$(restore_jdk_move_entries 2>&1)
+[ "$(cat "$kept")" = "an earlier original" ] || fail "an original kept earlier isn't overwritten"
+second_kept=$(ls "$ws/.workspace-run-state/jdk-move-originals/svc1/"gradle_gradle-daemon-jvm_properties.*.original 2>/dev/null | head -n 1)
+[ -n "$second_kept" ] && [ "$(cat "$second_kept")" = "$original" ] || fail "a later run keeps its own original beside the earlier one"
+case "$report" in *"Its original is kept in $second_kept."*) ;; *) fail "a later run names where it kept its original: $report" ;; esac
 printf '%s\n' "$original" > "$daemon_file"
 
 # A file already holding its original needs nothing; a second write in one move still puts back what the repo held before it.
