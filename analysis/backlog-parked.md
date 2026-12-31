@@ -13,7 +13,7 @@ Weak tests and untested contracts, ranked, with why each might not be a problem:
 1. **Problem.** A service handles any number of requests at once, each body up to 1 MiB. Parsed JSON takes far more
    memory than its text: 1 MiB shaped `[{},{},…]` holds about 28 MiB. With element's heap (2.87 GB), about 96 such
    requests at once exhaust it, and the images exit on out-of-memory, so every request in flight fails and the pod
-   restarts. Measurements: ../backlog-k-design.md, “Measured: what a bound would protect”.
+   restarts. Measurements: [backlog-k-design.md](https://github.com/sollecitom/workspace/blob/5387af2/analysis/backlog-k-design.md), “Measured: what a bound would protect”.
 2. **What I'd do.** Bound the values in one body, checked by the strict JSON pass that already reads every body
    before org.json builds its tree, so a refused body never takes the memory. The owner's refinement: derive the
    bound from the operation's schema where it can be derived (`maxItems`, `maxProperties`, fixed properties, nested),
@@ -28,7 +28,7 @@ Weak tests and untested contracts, ranked, with why each might not be a problem:
 
 1. **Problem.** A response body that fails while streaming ends the stream inside http4k's `transferTo`, so the client
    gets a well-formed response with a truncated body (unless `Content-Length` was set), and nobody logs it.
-2. **What I'd do.** The design in ../k7-failing-response-bodies-design.md: a Jetty response wrapper inside K6's
+2. **What I'd do.** The design in [k7-failing-response-bodies-design.md](https://github.com/sollecitom/workspace/blob/5387af2/analysis/k7-failing-response-bodies-design.md): a Jetty response wrapper inside K6's
    handler holds back http4k's last write, so a failure before any byte gets the fixed 500 and a later one aborts the
    connection; an upstream http4k issue.
 3. **Why it can wait.** No response body in the workspace streams today, so no request can hit it; it lands with the
@@ -149,7 +149,7 @@ Found by J10's reviewer; already on main before J10.
 1. **SQL access's typed cancellation catches aren't in the sweep's inventory.** `CancellableStep.kt:79`,
    `PooledSqlClient.kt:172` and `:191`, and `HeldConnection.kt:36` catch `CancellationException`, clean up (abandon or
    cancel the task, doom a failed transaction) and always rethrow, so nothing is swallowed. I'd record them in
-   failure-policy-sweep-design.md as named hand-written cancellation rules beside `ReadinessProbes.kt:108`, so the
+   [failure-policy-sweep-design.md](https://github.com/sollecitom/workspace/blob/5387af2/analysis/failure-policy-sweep-design.md) as named hand-written cancellation rules beside `ReadinessProbes.kt:108`, so the
    inventory and J9's docs cover them.
 2. **The transaction tests assert only that an attempt failed.** Three `SqlTransactionTests` check `isFailure()`. I'd
    assert the action's own failure (type and message), so a rollback failure replacing it would fail them.
@@ -202,9 +202,10 @@ original entries follow, each with what landed.
 ## Dropped, kept for the record
 
 1. **K5, the data-class sweep.** The owner: the data-class rule belongs to another project, not these Kotlin
-   libraries. The plan is kept in ../k5-data-class-sweep-plan.md.
+   libraries. The plan is kept in [k5-data-class-sweep-plan.md](https://github.com/sollecitom/workspace/blob/5387af2/analysis/k5-data-class-sweep-plan.md).
 2. **K13 and K14, warming the User-Agent analyzer and a pool for its analyses.** They compensated for K11's analysis
-   gate, which stays as landed. The revised K13 design is kept on workspace branch `k13-design`, unreviewed.
+   gate, since removed (owner, 30 December 2026; swissknife 1.0.114), and the analyser is built at start-up again. The
+   revised K13 design is kept on workspace branch `k13-design`, unreviewed.
 
 ## J9 follow-up: empty failure handlers
 
@@ -214,3 +215,16 @@ original entries follow, each with what landed.
    written as `val _ = …` and a comment, as J10's fixes already are.
 3. **Why it can wait.** It's a gap in a check, not a defect found in the code; how many empty handlers exist today
    isn't known, since no check looks for them yet.
+
+## User-Agent analyses queue behind one lock
+
+1. **Problem.** Yauaa 8.4.0 runs one analysis at a time: its matcher's `parse` holds a lock for the whole match
+   (seen in the jar's bytecode, 31 December 2026). So analyses never ran in parallel, with or without K11's gate. With
+   the gate gone, a User-Agent within the caps costs up to about 60 ms, so about 16 crafted values a second keep the
+   lock busy and every request carrying a User-Agent waits behind them; Yauaa's result cache doesn't help against
+   varied values.
+2. **What I'd do.** Nothing in the libraries, as the owner decided: the gateway checks requests before they reach a
+   service (owner, 30 December 2026: “we can do this at gateway level at some point”). If a service ever needs it, a
+   pool of analysers sharing one configuration (Yauaa's `cloneWithSharedAnalyzerConfig`) or a timed wait that gives
+   an unknown client.
+3. **Why it can wait.** No service in the workspace uses pillar's gateway filter today, so none loads Yauaa.
