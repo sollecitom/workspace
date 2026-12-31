@@ -33,6 +33,7 @@ fresh() {
         # Gradle: updateDaemonJvm writes the daemon file it's asked for; the update summary has nothing to add.
         cat > "$ws/$repo/gradlew" <<'GRADLEW'
 #!/usr/bin/env bash
+[ ! -f .fail/updateDaemonJvm ] || exit 1
 for argument in "$@"; do
     case "$argument" in --jvm-version=*) printf 'toolchainUrl.MAC_OS.AARCH64=https\\://example/%s\ntoolchainVendor=ADOPTIUM\ntoolchainVersion=%s\n' "${argument#*=}" "${argument#*=}" > gradle/gradle-daemon-jvm.properties ;; esac
 done
@@ -119,6 +120,12 @@ logged "svc1 update-all 27" && logged "lib2 update-all 27" && logged "lib3 updat
 [ "$(pin)" = "$pin27" ] || fail "the service pins an image on the candidate: $(pin)"
 [ ! -e "$ws/.workspace-run-state/jdk-move" ] || fail "a committed move leaves no backups"
 grep -q 'example/27' "$ws/svc1/gradle/gradle-daemon-jvm.properties" || fail "the daemon file Gradle wrote for the candidate is the one each repo takes"
+
+# A candidate Gradle can't write a daemon file for is held back, and the run carries on, with every repo on the current JDK version.
+fresh; touch "$ws/svc1/.fail/updateDaemonJvm"; run update build
+[ "$exit_code" -eq 0 ] && [ "$(daemon_versions)" = "25 25 25 " ] || fail "a candidate that can't be prepared leaves every repo where it is: $exit_code $(daemon_versions)"
+case "$output" in *"Holding back JDK 27: it couldn't be installed, or Gradle couldn't write its daemon file in svc1"*) ;; *) fail "a candidate that can't be prepared is held back: $output" ;; esac
+[ ! -e "$ws/.workspace-run-state/jdk-move" ] || fail "a candidate that can't be prepared leaves no backups"
 
 # A run without both an update and a build moves nothing.
 fresh; run update

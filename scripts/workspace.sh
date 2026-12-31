@@ -1199,7 +1199,8 @@ recover_interrupted_jdk_move() {
     restore_jdk_move_entries
 }
 
-# Picks this run's candidate and prepares it: installs its JDK beside the current one, and has Gradle write its daemon file once, in the first listed repo.
+# Picks this run's candidate and prepares it: installs its JDK beside the current one, and has Gradle write its daemon file once, in the first listed repo. A
+# candidate that can't be prepared (Adoptium or Gradle's toolchain service unreachable, say) is held back, and the run carries on without it.
 prepare_jdk_move() {
     local first_repo
 
@@ -1209,8 +1210,11 @@ prepare_jdk_move() {
     [ -n "$jdk_candidate" ] || return 0
     first_repo=$(listed_repos "$modules" | head -n 1)
     print_header "Preparing the move to JDK $jdk_candidate in" "$first_repo"
-    ensure_workspace_requirements install-jdk "$jdk_candidate"
-    write_jdk_candidate_daemon_file "$first_repo" "$jdk_candidate" || exit 1
+    if ! ensure_workspace_requirements install-jdk "$jdk_candidate" || ! write_jdk_candidate_daemon_file "$first_repo" "$jdk_candidate"; then
+        restore_jdk_move_entries
+        hold_jdk_move "Holding back JDK $jdk_candidate: it couldn't be installed, or Gradle couldn't write its daemon file in $first_repo (see the output above); every repo stays on JDK $jdk_current"
+        jdk_candidate=""
+    fi
 }
 
 # A build failed on the candidate: every repo goes back to the current JDK version, the summaries start again, and the module loop runs again without it.
