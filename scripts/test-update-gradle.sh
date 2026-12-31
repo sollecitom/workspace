@@ -74,6 +74,19 @@ fresh 9.9.2; shim curl "case \"\$*\" in *-fsSIL*) printf 'HTTP/2 200\r\nlast-mod
 [ "$exit_code" -eq 0 ] && [ "$requested" = 9.9.2 ] || fail "an unreadable publication time: exit $exit_code, asked for $requested"
 case "$output" in *"Holding back Gradle"*"no readable publication time"*) ;; *) fail "an unreadable publication time names the release held back" ;; esac
 
+# Inside the workspace pipeline, the version update's problems report is kept before the wrapper task overwrites it.
+fresh 9.9.2
+mkdir -p "$sandbox/scripts" "$sandbox/kept" "$sandbox/repo/build/reports/problems"
+cp "$workspace_root/scripts/build-warnings.sh" "$sandbox/scripts/"
+WORKSPACE_PROBLEMS_REPORTS_DIR="$sandbox/kept" bash "$sandbox/scripts/build-warnings.sh" start
+echo '<html>version update problems</html>' > "$sandbox/repo/build/reports/problems/problems-report.html"
+export WORKSPACE_PROBLEMS_REPORTS_DIR="$sandbox/kept"
+run
+unset WORKSPACE_PROBLEMS_REPORTS_DIR
+[ "$exit_code" -eq 0 ] && [ -f "$sandbox/kept/kept-reports.tsv" ] && [ "$(wc -l < "$sandbox/kept/kept-reports.tsv")" -eq 1 ] \
+    || fail "the version update's problems report kept before the wrapper task: exit $exit_code"
+rm -rf "$sandbox/scripts" "$sandbox/kept"
+
 if [ "$failures" -gt 0 ]; then
     echo "update-gradle.sh: $failures check(s) failed" >&2
     exit 1

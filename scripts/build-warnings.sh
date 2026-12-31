@@ -25,10 +25,16 @@ esac
 counted_since="$reports_dir/.counted-since"
 kept_reports="$reports_dir/kept-reports.tsv"
 
+# Whether Gradle wrote the report after the last start or keep. find compares to the nanosecond; the shell's -nt compares
+# whole seconds in macOS's /bin/bash 3.2, which runs the recipes' scripts, and would skip a report written in the same second.
+report_written_since_counted() {
+    [ ! -e "$counted_since" ] || [ -n "$(find "$problems_report" -newer "$counted_since" 2>/dev/null)" ]
+}
+
 keep_problems_report() {
     local copy
 
-    if [ -f "$problems_report" ] && [ "$problems_report" -nt "$counted_since" ]; then
+    if [ -f "$problems_report" ] && report_written_since_counted; then
         copy=$(mktemp "$reports_dir/problems-report.XXXXXX") \
             && cp "$problems_report" "$copy" \
             && printf '%s\t%s\t%s\n' "$(basename "$PWD")" "$PWD" "$copy" >> "$kept_reports" \
@@ -69,7 +75,7 @@ sub one_line {
 
 sub kind_of {
     my (@ids) = map { lc } @_;
-    return 'KOTLIN' if ($ids[0] // '') eq 'kotlin';
+    return 'KOTLIN' if ($ids[0] // '') eq 'kotlin' || (($ids[0] // '') eq 'compilation' && ($ids[1] // '') eq 'kotlin');
     return 'JAVA' if ($ids[0] // '') eq 'compilation' && ($ids[1] // '') eq 'java';
     return 'GRADLE DEPRECATIONS' if ($ids[0] // '') eq 'gradle' && ($ids[1] // '') eq 'deprecation';
     return 'OTHER';
@@ -169,6 +175,7 @@ PERL
 case "$command_name" in
     start) touch "$counted_since" ;;
     keep) keep_problems_report ;;
-    summary) print_warnings || echo "Could not read the kept problems reports for the warnings summary." >&2 ;;
+    # On stdout, so the summary says the warnings are unknown rather than that there are none.
+    summary) print_warnings || echo " Could not read the kept problems reports (see the error above), so this run's warnings are unknown." ;;
 esac
 exit 0
