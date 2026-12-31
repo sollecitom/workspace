@@ -735,10 +735,16 @@ print_warning_lines() {
     sed -e 's/^/║ /' -e 's/ $//'
 }
 
+# Runs after every step has passed, so nothing here fails the run: a summary that can't be made says the warnings are unknown.
 print_warnings_summary() {
+    local empty_message="No warnings from the tasks this run executed (up-to-date tasks report none)."
+
     summary_file="$pipeline_problems_reports_dir/summary.txt"
-    build_warnings summary > "$summary_file"
-    print_summary_box "WARNINGS" "No warnings from the tasks this run executed (up-to-date tasks report none)." print_warning_lines
+    if ! WORKSPACE_PROBLEMS_REPORTS_DIR="$pipeline_problems_reports_dir" bash "$start_dir/scripts/build-warnings.sh" summary > "$summary_file"; then
+        rm -f "$summary_file" 2>/dev/null || true
+        empty_message="Could not summarise the warnings (see the error above), so this run's warnings are unknown."
+    fi
+    print_summary_box "WARNINGS" "$empty_message" print_warning_lines
 }
 
 commit_wip_if_needed() {
