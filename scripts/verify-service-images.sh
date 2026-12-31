@@ -16,4 +16,6 @@ if [[ "$base" =~ ^([^@]+)@(sha256:[0-9a-f]{64})$ && "$base" != *://* ]]; then
 fi
 # Jib runs `docker` inside a reused Gradle daemon, which resolves bare names against the PATH it started with, not this shell's.
 docker_executable=$(command -v docker) || { echo "docker is not on PATH; Jib needs it to load the image." >&2; exit 1; }
+# Gradle overwrites the build's problems report; keep it for the workspace pipeline's warnings summary.
+bash "$(dirname "$0")/build-warnings.sh" keep
 exec ./gradlew --no-configuration-cache "-Djib.dockerClient.executable=$docker_executable" "$@" jibDockerBuild containerBasedServiceTest securityScan
