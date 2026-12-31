@@ -125,7 +125,7 @@ ensure_workspace_jdk() {
     echo "Ensuring JDK $version, the listed repos' JDK version, is installed..."
     install_workspace_jdk "$version" && status=0 || status=$?
     if [ "$status" -eq "$jdk_source_unreachable" ] && [ -n "$(installed_jdk_releases "$version")" ]; then
-        echo "Warning: Adoptium can't be reached, so a newer build of JDK $version can't be looked for; carrying on with the installed $(installed_jdk_releases "$version" | tail -n 1)" >&2
+        echo "Warning: Adoptium or GitHub can't be read (see above), so a newer build of JDK $version can't be looked for; carrying on with the installed $(installed_jdk_releases "$version" | tail -n 1)" >&2
         return 0
     fi
     [ "$status" -eq 0 ] || exit "$status"

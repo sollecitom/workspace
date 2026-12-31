@@ -18,20 +18,29 @@ readonly adoptium_api="https://api.adoptium.net/v3"
 # Every request the JDK scripts make stays on HTTPS, redirects included.
 https_only_curl=(curl -fsSL --proto '=https' --proto-redir '=https')
 
-# Takes a lock: a symbolic link naming the owner's process id, which one atomic step creates. A lock whose owner has exited is taken over; one whose owner
-# still runs is refused.
+# Takes a lock: a symbolic link naming the owner's process id, which one atomic step creates. A lock whose owner still runs is refused. A lock whose owner
+# has exited is taken over under a guard, itself a lock taken in one step, so of two runs finding it at once only one removes it: the other is refused, as
+# is a run that finds the lock taken again once it holds the guard. A refusal names the lock's path.
 take_lock() {
     local lock="$1"
-    local owner
+    local guard="$1.takeover"
+    local owner status=1
 
     mkdir -p "$(dirname "$lock")"
     ! ln -s "$$" "$lock" 2>/dev/null || return 0
     owner=$(readlink "$lock" 2>/dev/null)
     if [[ "$owner" =~ ^[0-9]+$ ]] && kill -0 "$owner" 2>/dev/null; then
+        echo "The lock $lock is held by process $owner, which is still running" >&2
         return 1
     fi
-    rm -f "$lock"
-    ln -s "$$" "$lock" 2>/dev/null
+    if ! ln -s "$$" "$guard" 2>/dev/null; then
+        echo "Another process is taking over the lock $lock, left by an exited process (delete $guard if no other run is going)" >&2
+        return 1
+    fi
+    [ "$(readlink "$lock" 2>/dev/null)" != "$owner" ] || rm -f "$lock"
+    if ln -s "$$" "$lock" 2>/dev/null; then status=0; else echo "The lock $lock was taken by another run meanwhile" >&2; fi
+    rm -f "$guard"
+    return "$status"
 }
 
 # Drops a lock this process holds.

@@ -272,10 +272,12 @@ build jdk-27.0.1+1 30 "$key"; publish_builds
 mkdir -p "$sandbox/workspace/.workspace-run-state" && ln -s "$$" "$sandbox/workspace/.workspace-run-state/jdk-install.lock"
 run install-jdk 27
 [ "$exit_code" -ne 0 ] && ! installed 27.0.1+1 || fail "an install while another runs is refused"
-case "$output" in *"Another JDK install is running"*) ;; *) fail "the running install is named: $output" ;; esac
+case "$output" in *"The lock $sandbox/workspace/.workspace-run-state/jdk-install.lock is held by process $$"*"Another JDK install is running"*) ;; *) fail "the running install and its lock are named: $output" ;; esac
 rm "$sandbox/workspace/.workspace-run-state/jdk-install.lock" && ln -s 999999 "$sandbox/workspace/.workspace-run-state/jdk-install.lock"
 run install-jdk 27
 installed 27.0.1+1 || fail "a lock left by an exited install is taken over: $output"
+[ ! -e "$sandbox/workspace/.workspace-run-state/jdk-install.lock" ] && [ ! -e "$sandbox/workspace/.workspace-run-state/jdk-install.lock.takeover" ] \
+    || fail "the install drops its lock and the takeover guard"
 
 # Adoptium out of reach: with the JDK version installed, an update warns and carries on; without it, it fails.
 fresh "$key" "one|ADOPTIUM|27"
@@ -284,10 +286,42 @@ run install
 sed -i '' '/assets\/feature_releases/d' "$sandbox/routes"
 run update
 [ "$exit_code" -eq 0 ] || fail "an unreachable Adoptium with the JDK version installed carries on: $output"
-case "$output" in *"Warning: Adoptium can't be reached"*) ;; *) fail "an unreachable Adoptium is reported: $output" ;; esac
+case "$output" in *"Warning: Adoptium or GitHub can't be read"*) ;; *) fail "an unreachable Adoptium is reported: $output" ;; esac
 fresh "$key" "one|ADOPTIUM|27"
 run update
 [ "$exit_code" -ne 0 ] || fail "an unreachable Adoptium with nothing installed fails"
+
+# GitHub out of reach: a build no newer than the installed one isn't looked up there, so an update passes; a newer build whose upload time can't be read
+# counts as out of reach: with the JDK version installed, an update warns and carries on, and without it, it fails.
+fresh "$key" "one|ADOPTIUM|27"
+build jdk-27.0.1+1 30 "$key"; publish_builds
+run install
+sed -i '' '/api.github.com/d' "$sandbox/routes" && : > "$sandbox/curl.calls"
+run update
+[ "$exit_code" -eq 0 ] || fail "an installed build needs no GitHub: $output"
+if grep -q 'api.github.com' "$sandbox/curl.calls"; then fail "an installed build isn't looked up on GitHub: $(cat "$sandbox/curl.calls")"; fi
+build jdk-27.0.2+3 20 "$key"; publish_builds
+sed -i '' '/api.github.com/d' "$sandbox/routes"
+run update
+[ "$exit_code" -eq 0 ] && ! installed 27.0.2+3 || fail "an unreadable GitHub with the JDK version installed carries on: $exit_code $output"
+case "$output" in *"GitHub can't be read, so when the archive of JDK build jdk-27.0.2+3 was uploaded is unknown"*"Warning: Adoptium or GitHub can't be read"*) ;; *) fail "an unreadable GitHub is reported: $output" ;; esac
+run install-jdk 27
+[ "$exit_code" -eq 4 ] || fail "an unreadable GitHub is out of reach: $exit_code"
+fresh "$key" "one|ADOPTIUM|27"
+build jdk-27.0.1+1 30 "$key"; publish_builds
+sed -i '' '/api.github.com/d' "$sandbox/routes"
+run update
+[ "$exit_code" -ne 0 ] && ! installed 27.0.1+1 || fail "an unreadable GitHub with nothing installed fails"
+
+# A folder made where the install goes after it was cleared refuses the install, leaving no marker and nothing inside it.
+fresh "$key" "one|ADOPTIUM|27"
+build jdk-27.0.1+1 30 "$key"; publish_builds
+printf '#!/usr/bin/env bash\ncase "$*" in *.workspace-install.*) mkdir -p "%s/home/Library/Java/JavaVirtualMachines/temurin-27.0.1+1.jdk" ;; esac\nexec /bin/mv "$@"\n' "$sandbox" > "$sandbox/shims/mv" && chmod +x "$sandbox/shims/mv"
+run install-jdk 27
+[ "$exit_code" -ne 0 ] && [ ! -e "$(marker jdk-27.0.1+1)" ] && [ ! -e "$sandbox/home/Library/Java/JavaVirtualMachines/temurin-27.0.1+1.jdk/jdk-27.0.1+1" ] \
+    || fail "a folder made where the install goes refuses it: $exit_code $output"
+case "$output" in *"Failed to move JDK jdk-27.0.1+1 into"*) ;; *) fail "a folder made where the install goes is named: $output" ;; esac
+rm "$sandbox/shims/mv"
 
 # Listed repos naming different JDK versions are refused, naming each, and nothing is installed.
 fresh "$key" "one|ADOPTIUM|27" "two|ADOPTIUM|25"
