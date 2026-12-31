@@ -373,9 +373,18 @@ case "$output" in *"An interrupted JDK move left the repos on different JDK vers
 fresh "$key" "one|ADOPTIUM|27"
 build jdk-25.0.2+10 300 "$key"; build jdk-27.0.1+1 30 "$key"; publish_builds
 run install-jdk 25 && run install
+# A Gradle daemon running on the JDK being removed: stopped, it records whether the JDK's folder was still there.
+removed="$sandbox/home/Library/Java/JavaVirtualMachines/temurin-25.0.2+10.jdk"
+printf '#!/bin/sh\ntrap '"'"'if [ -d "%s" ]; then echo before; else echo after; fi > "%s"; exit 0'"'"' TERM\nwhile :; do sleep 0.1; done\n' "$removed" "$sandbox/daemon-stopped" > "$removed/Contents/Home/bin/daemon"
+chmod +x "$removed/Contents/Home/bin/daemon" && "$removed/Contents/Home/bin/daemon" org.gradle.launcher.daemon.bootstrap.GradleDaemon &
+daemon=$!
+sleep 1
 run remove-unneeded-jdks
 installed 27.0.1+1 || fail "the JDK version stays: $output"
 if installed 25.0.2+10; then fail "a JDK no repo names is removed: $output"; fi
+[ "$(cat "$sandbox/daemon-stopped" 2>/dev/null)" = before ] || fail "a Gradle daemon on a removed JDK is stopped before its folder goes: $(cat "$sandbox/daemon-stopped" 2>/dev/null) $output"
+if kill -0 "$daemon" 2>/dev/null; then fail "a Gradle daemon on a removed JDK is stopped"; kill "$daemon"; fi
+case "$output" in *"Stopping the Gradle daemons running on $removed before removing it"*) ;; *) fail "stopping the daemons is reported: $output" ;; esac
 
 # A fresh workspace installs with no repos yet, then installs the JDK version once the repos are cloned.
 fresh "$key"

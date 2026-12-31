@@ -183,6 +183,14 @@ case "$output" in *"Another process is taking over the lock $ws/.workspace-run-s
 rm "$ws/.workspace-run-state/update.lock.takeover"; run update build
 [ "$exit_code" -eq 0 ] && [ ! -e "$ws/.workspace-run-state/update.lock" ] || fail "a lock left by an exited update is taken over, and dropped at the end: $exit_code"
 
+# Cleanup deletes the workspace's Gradle daemon logs older than fourteen days, and nothing else.
+fresh; mkdir -p "$ws/.workspace-run-state/gradle-daemons/9.9.4"
+touch -t 202601010000 "$ws/.workspace-run-state/gradle-daemons/9.9.4/daemon-1.out.log" "$ws/.workspace-run-state/gradle-daemons/9.9.4/registry.bin"
+touch "$ws/.workspace-run-state/gradle-daemons/9.9.4/daemon-2.out.log"
+run cleanup
+[ "$exit_code" -eq 0 ] && [ ! -e "$ws/.workspace-run-state/gradle-daemons/9.9.4/daemon-1.out.log" ] || fail "cleanup deletes old daemon logs: $exit_code $output"
+[ -e "$ws/.workspace-run-state/gradle-daemons/9.9.4/daemon-2.out.log" ] && [ -e "$ws/.workspace-run-state/gradle-daemons/9.9.4/registry.bin" ] || fail "cleanup keeps recent logs and the registry"
+
 # A run without both an update and a build moves nothing.
 fresh; run update
 [ "$(daemon_versions)" = "25 25 25 " ] && ! logged "requirements install-jdk 27" || fail "an update without a build moves nothing: $(daemon_versions)"

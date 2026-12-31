@@ -401,6 +401,40 @@ verify_workspace_jdk() {
 }
 
 # Removes every JDK the workspace installed except the newest build of the given major. Only marked installs are touched, and only inside the installs folder.
+# Stops every Gradle daemon running on a JDK folder about to be removed, and waits for each to exit. Gradle hands a build to an idle daemon matching the
+# daemon file's version and vendor even once its JDK's folder is gone, so after a patch upgrade the next build would otherwise fail on the removed patch. The
+# processes are read before any filter runs, so the filter never finds itself.
+stop_gradle_daemons_on() {
+    local folder="$1"
+    local processes pids pid tries=0
+
+    processes=$(ps -axo pid=,command=)
+    pids=$(printf '%s\n' "$processes" | awk -v home="$folder/Contents/Home/" 'index($0, home) && /GradleDaemon/ { print $1 }')
+    [ -n "$pids" ] || return 0
+    echo "Stopping the Gradle daemons running on $folder before removing it"
+    for pid in $pids; do kill "$pid" 2>/dev/null || true; done
+    while [ "$tries" -lt 40 ] && gradle_daemon_alive $pids; do
+        sleep 0.25
+        tries=$(( tries + 1 ))
+    done
+    for pid in $pids; do ! kill -0 "$pid" 2>/dev/null || kill -KILL "$pid" 2>/dev/null || true; done
+}
+
+gradle_daemon_alive() {
+    local pid
+
+    for pid in "$@"; do
+        ! kill -0 "$pid" 2>/dev/null || return 0
+    done
+    return 1
+}
+
+# Deletes the logs of the workspace's Gradle daemons older than fourteen days: Gradle prunes daemon logs only in its user home's own registry.
+prune_workspace_gradle_daemon_logs() {
+    [ -d "$gradle_daemons_dir" ] || return 0
+    find "$gradle_daemons_dir" -mindepth 2 -maxdepth 2 -type f -name 'daemon-*.out.log' -mtime +14 -delete
+}
+
 remove_unneeded_workspace_jdks() {
     local keep_major="$1"
     local keep_release marker release folder
@@ -412,6 +446,7 @@ remove_unneeded_workspace_jdks() {
         [ "$release" != "$keep_release" ] || continue
         folder=$(jdk_marker_field "$marker" path)
         if [[ "$folder" == "$(jdk_installs_dir)"/temurin-*.jdk && "$folder" != */../* ]]; then
+            stop_gradle_daemons_on "$folder"
             rm -rf "$folder"
         fi
         rm -f "$marker"

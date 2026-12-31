@@ -1367,6 +1367,7 @@ run_execute_pipeline() {
     commit_jdk_move_after_the_module_loop
     if pipeline_includes_step cleanup "${steps[@]}"; then
         ensure_workspace_requirements remove-unneeded-jdks
+        prune_workspace_gradle_daemon_logs
     fi
 
     if [ -n "$pipeline_update_summary_file" ]; then
