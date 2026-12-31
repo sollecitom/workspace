@@ -28,10 +28,12 @@ pinned_jdk_signing_key() {
 
 # The primary key fingerprints in a keyring.
 keyring_fingerprints() {
-    gpg --homedir "$1" --batch --no-tty --with-colons --fingerprint 2>/dev/null | awk -F: '$1 == "pub" { primary = 1; next } $1 == "fpr" && primary { print $10; primary = 0 }'
+    gpg --homedir "$1" --batch --no-tty --no-autostart --with-colons --fingerprint 2>/dev/null | awk -F: '$1 == "pub" { primary = 1; next } $1 == "fpr" && primary { print $10; primary = 0 }'
 }
 
-# The workspace's keyring, holding the pinned key and nothing else: fetched by its fingerprint and refused unless it is exactly that key.
+# The workspace's keyring, holding the pinned key and nothing else: fetched by its fingerprint and refused unless it is exactly that key. A keyring of public
+# keys needs no gpg agent, and gpg fails when it can't reach one (a keyring path too long for the agent's socket, say) even after importing the key, so what
+# decides is the keyring's content, never gpg's exit status.
 ensure_jdk_signing_keyring() {
     local fingerprint="$1"
     local staging key
@@ -41,11 +43,12 @@ ensure_jdk_signing_keyring() {
     staging=$(mktemp -d "$jdk_signing_keyring.XXXXXX")
     chmod 700 "$staging"
     key="$staging/key.asc"
-    if ! curl -fsSL -o "$key" "$jdk_signing_key_server?op=get&options=mr&search=0x$fingerprint" || ! gpg --homedir "$staging" --batch --no-tty --quiet --import "$key" 2>/dev/null; then
+    if ! curl -fsSL -o "$key" "$jdk_signing_key_server?op=get&options=mr&search=0x$fingerprint"; then
         rm -rf "$staging"
         echo "Failed to fetch the JDK signing key $fingerprint from $jdk_signing_key_server" >&2
         return 1
     fi
+    gpg --homedir "$staging" --batch --no-tty --no-autostart --quiet --import "$key" >/dev/null 2>&1 || true
     if [ "$(keyring_fingerprints "$staging")" != "$fingerprint" ]; then
         rm -rf "$staging"
         echo "The key server returned a key other than the pinned JDK signing key $fingerprint; nothing was installed" >&2
@@ -57,14 +60,14 @@ ensure_jdk_signing_keyring() {
 }
 
 # Whether the signature verifies the file against the pinned key alone: gpg must report a valid signature whose primary key is the pinned one, from a key that
-# is neither revoked nor expired.
+# is neither revoked nor expired. Its status lines decide, not its exit status, which an unreachable agent can fail on its own.
 signature_verifies() {
     local file="$1"
     local signature="$2"
     local fingerprint="$3"
     local status
 
-    status=$(gpg --homedir "$jdk_signing_keyring" --batch --no-tty --status-fd 1 --verify "$signature" "$file" 2>/dev/null) || return 1
+    status=$(gpg --homedir "$jdk_signing_keyring" --batch --no-tty --no-autostart --status-fd 1 --verify "$signature" "$file" 2>/dev/null) || true
     ! printf '%s\n' "$status" | grep -Eq '^\[GNUPG:\] (BADSIG|ERRSIG|EXPKEYSIG|REVKEYSIG|EXPSIG) ' || return 1
     printf '%s\n' "$status" | awk -v fingerprint="$fingerprint" '$1 == "[GNUPG:]" && $2 == "VALIDSIG" && $NF == fingerprint { found = 1 } END { exit !found }'
 }
