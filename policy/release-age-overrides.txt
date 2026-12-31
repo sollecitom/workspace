@@ -1,10 +1,15 @@
-# Java base image digests the workspace update may pin before they have been carried for the minimum release age, until a date.
-# One override per line: kind image digest until reason
-#   kind     only `image` for now (the services' Java base image)
+# Java base image digests the workspace update may pin, and JDK builds it may install or move to, before they have been published for the minimum release
+# age, until a date.
+# A Java base image digest, one per line: image image digest until reason
 #   image    repository:tag, as in the services' dockerBaseImageParam
 #   digest   the image index digest to allow, sha256:…
 #   until    last day the override applies (YYYY-MM-DD); afterwards it is reported and ignored
 #   reason   free text, required
 #
-# Example:
-# image eclipse-temurin:25-jre-ubi10-minimal sha256:83294cb6709f96553833aec5bdf60057860d034e47c3ded4edf183bdd142508a 2027-01-15 CVE-2027-0001 fix in the base OS
+# A JDK build, one per line: jdk major release-name until reason
+#   release-name  Adoptium's release name, jdk-<version>; an override naming a major's first GA build also lets the update move to that major
+#   until, reason  as above
+#
+# Examples:
+# image eclipse-temurin:27-jre-ubi10-minimal sha256:83294cb6709f96553833aec5bdf60057860d034e47c3ded4edf183bdd142508a 2027-01-15 CVE-2027-0001 fix in the base OS
+# jdk 27 jdk-27.0.2+3 2027-01-15 CVE-2027-0002 fix in the JDK

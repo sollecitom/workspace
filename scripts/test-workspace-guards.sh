@@ -18,18 +18,25 @@ if validate_workspace_recipes build publish; then exit 1; fi
 printf 'publish:\n    @:\n' >> child/justfile
 validate_workspace_recipes build publish
 
-base_image_gradle_backup="$sandbox/original"
+# A failed run puts back only the pin it wrote, and only while the file still holds it; the rest of the file is never touched.
 base_image_current_param="original"
 base_image_candidate_param="candidate"
-base_image_fallback_param="fallback"
-echo dockerBaseImageParam=original > "$base_image_gradle_backup"
-for pin in candidate fallback; do
-    base_image_properties="$sandbox/child/gradle.properties"
-    printf 'dockerBaseImageParam=%s\nother=keep\n' "$pin" > "$base_image_properties"
-    restore_base_image_files
-    grep -qx dockerBaseImageParam=original child/gradle.properties
-    grep -qx other=keep child/gradle.properties
-done
+base_image_pin_was_present=1
+base_image_properties="$sandbox/child/gradle.properties"
+printf 'dockerBaseImageParam=candidate\nother=keep\n' > "$base_image_properties"
+restore_base_image_files
+grep -qx dockerBaseImageParam=original child/gradle.properties
+grep -qx other=keep child/gradle.properties
+base_image_properties="$sandbox/child/gradle.properties"
+printf 'dockerBaseImageParam=edited\nother=keep\n' > "$base_image_properties"
+restore_base_image_files
+grep -qx dockerBaseImageParam=edited child/gradle.properties
+base_image_pin_was_present=0
+base_image_properties="$sandbox/child/gradle.properties"
+printf 'dockerBaseImageParam=candidate\nother=keep\n' > "$base_image_properties"
+restore_base_image_files
+if grep -q '^dockerBaseImageParam=' child/gradle.properties; then exit 1; fi
+grep -qx other=keep child/gradle.properties
 
 export HOME="$sandbox/home"
 mkdir -p child/gradle

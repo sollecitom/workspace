@@ -73,4 +73,46 @@ rm "$release_age_overrides_file"
 resolve_image_reference() { exit 1; }
 if ( adoptable_image_reference example/java 25-base "$pinned" >/dev/null 2>&1 ); then fail "a failed digest lookup"; fi
 
+# The image follows the JDK version: the tag pinned is <JDK version>-<variant>, read from the repo's daemon file.
+source <(sed -n '/^property_value()/,/^}/p; /^set_property_value()/,/^}/p; /^clear_workspace_events()/,/^}/p; /^reset_base_image_state()/,/^}/p; /^prepare_base_image_policy()/,/^}/p; /^jdk_candidate_image_hold()/,/^}/p' "$scripts/workspace.sh")
+workspace_root="$sandbox"
+source "$scripts/jdk-version.sh"
+resolve_image_reference() { printf '%s:%s@%s\n' "$1" "$2" "$current_digest"; }
+base_image_updates_supported() { return 0; }
+resolve_tag_for_major() { case "$3" in 25|27) printf '%s-%s\n' "$3" "$2" ;; esac; }
+jdk_candidate=""
+start_dir="$sandbox"
+mkdir -p service/gradle
+cd service
+printf 'toolchainVendor=ADOPTIUM\ntoolchainVersion=27\n' > gradle/gradle-daemon-jvm.properties
+printf 'dockerBaseImageRepository=example/java\ndockerBaseImageVariant=base\ndockerBaseImageParam=%s\n' "$pinned" > gradle.properties
+printf '27-base %s %s x\n' "$old" "$(( now - 10 * day ))" > "$base_image_digests_file_name"
+prepare_base_image_policy service 2>/dev/null
+grep -qx "dockerBaseImageParam=example/java:27-base@$old" gradle.properties || fail "the pinned tag follows the JDK version: $(cat gradle.properties)"
+
+# A leftover dockerBaseImageMajor stops the update, saying the image follows the JDK version.
+printf 'dockerBaseImageMajor=25\n' >> gradle.properties
+refusal=$( (prepare_base_image_policy service) 2>&1 ) && fail "a leftover dockerBaseImageMajor stops the update"
+case "$refusal" in *"dockerBaseImageMajor in "*" is removed: the image follows the JDK version in gradle/gradle-daemon-jvm.properties"*) ;; *) fail "a leftover dockerBaseImageMajor is named: $refusal" ;; esac
+sed -i '' '/^dockerBaseImageMajor=/d' gradle.properties
+cd "$sandbox"
+
+# A candidate major whose tag has no digest the service may pin yet holds the move back, though the pin function falls back to the reference already pinned;
+# one old enough, or allowed by an unexpired override, doesn't.
+printf 'dockerBaseImageRepository=example/java\ndockerBaseImageVariant=base\ndockerBaseImageParam=%s\n' "$pinned" > service/gradle.properties
+current_digest="$young"
+current_push="$(( now - 2 * day ))"
+rm -f service/"$base_image_digests_file_name"
+hold=$(jdk_candidate_image_hold service 27)
+case "$hold" in "service has no example/java:27-base digest it may pin yet"*) ;; *) fail "a candidate tag with no digest it may pin holds the move: '$hold'" ;; esac
+printf 'image example/java:27-base %s 2999-01-01 the owner moves now\n' "$young" > "$release_age_overrides_file"
+[ -z "$(jdk_candidate_image_hold service 27)" ] || fail "an override lets the candidate's young digest be pinned"
+rm "$release_age_overrides_file"
+printf '27-base %s %s x\n' "$old" "$(( now - 10 * day ))" > service/"$base_image_digests_file_name"
+[ -z "$(jdk_candidate_image_hold service 27)" ] || fail "an old enough digest lets the service move"
+[ -n "$(jdk_candidate_image_hold service 26)" ] || fail "a major with no tag holds the move"
+printf 'jdk 27 jdk-27.0.1.1+4 2999-01-01 a JDK override sits beside the image ones\n' > "$release_age_overrides_file"
+[ "$(cd service && adoptable_image_reference example/java 27-base "$pinned" 2>/dev/null)" = "example/java:27-base@$old" ] || fail "a jdk override line doesn't break the image overrides"
+rm "$release_age_overrides_file"
+
 echo "base image digest selection: all checks passed"

@@ -1,0 +1,14 @@
+# The fingerprint of the key that signs the JDK builds the workspace installs, pinned: a JDK is installed only when its build's signature verifies against
+# this key. The key itself is fetched from the key server by this fingerprint into a keyring of its own under .workspace-run-state/, and refused unless it is
+# exactly this key; your own keyring is never touched. If Adoptium rotates its key, installs stop with a message until this line is updated.
+#
+# Checked on 31 December 2026 against two independent sources, which agree:
+#   1. Adoptium's verification guide, https://adoptium.net/installation/gpg-verification/ (and its announcement,
+#      https://adoptium.net/news/2022/07/gpg-signed-releases), naming "Adoptium GPG Key (DEB/RPM Signing Key) <temurin-dev@eclipse.org>".
+#   2. The Ubuntu key server, https://keyserver.ubuntu.com/pks/lookup?op=vindex&fingerprint=on&search=0x3B04D753C9050D9A5D343F39843C48A565F8F04B:
+#      RSA 2048, created 2021-11-16, the same user id, no revocation.
+# Confirmed on a known release: the signature of OpenJDK27U-jre_aarch64_mac_hotspot_27.0.1.1_4.tar.gz (jdk-27.0.1.1+4) verifies with VALIDSIG naming this
+# primary key.
+# Adoptium reported a CI secrets exposure on 24 December 2026 and said the affected secrets were rotated; public reports say this key was not among the
+# exposed secrets, and Adoptium has published no replacement or revocation as of the date above.
+3B04D753C9050D9A5D343F39843C48A565F8F04B

@@ -187,7 +187,8 @@ for helper in verify-service-images.sh publish-if-changed.sh; do
     : > "$pipeline_problems_reports_dir/kept-reports.tsv"
     build_warnings start
     write_problems_report helped "$(kotlin_warning USELESS_CAST "$sandbox/helped/C.kt" 5 'Cast is redundant.' ':compileKotlin')"
-    echo currentVersion=1.0.0 > "$sandbox/helped/gradle.properties"
+    printf 'currentVersion=1.0.0\ndockerBaseImageParam=example/java:27-base@sha256:%s\n' "$(printf 'a%.0s' {1..64})" > "$sandbox/helped/gradle.properties"
+    mkdir -p "$sandbox/helped/gradle" && printf 'toolchainVendor=ADOPTIUM\ntoolchainVersion=27\n' > "$sandbox/helped/gradle/gradle-daemon-jvm.properties"
     stub_gradlew helped
     (cd "$sandbox/helped" && PATH="$sandbox/fake-docker:$PATH" WORKSPACE_PROBLEMS_REPORTS_DIR="$pipeline_problems_reports_dir" bash "$scripts/$helper" >/dev/null 2>&1) || true
     keep_in helped
@@ -198,7 +199,7 @@ done
 
 # A pipeline run makes the kept reports' directory, hands it to the recipes, prints the box last and removes the directory.
 mkdir -p "$sandbox/workspace/scripts" "$sandbox/workspace/child/build/reports/problems" "$sandbox/workspace/tmp"
-cp "$scripts/workspace.sh" "$scripts/build-warnings.sh" "$sandbox/workspace/scripts/"
+cp "$scripts/workspace.sh" "$scripts/jdk-version.sh" "$scripts/jdk-move.sh" "$scripts/build-warnings.sh" "$sandbox/workspace/scripts/"
 printf '#!/usr/bin/env bash\nexit 0\n' > "$sandbox/workspace/scripts/ensure-workspace-requirements.sh"
 write_problems_report first "$(kotlin_warning DEPRECATION "$sandbox/workspace/child/D.kt" 9 "'fun d()' is deprecated." ':compileKotlin')"
 write_problems_report second "$(gradle_warning Deprecation 'Deprecated in the second invocation.' ':second')"

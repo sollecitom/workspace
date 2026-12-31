@@ -7,6 +7,8 @@ trap 'rm -rf "$work_dir"' EXIT
 cd "$work_dir"
 
 pipeline_update_summary_file="$work_dir/summary"
+# No JDK move is in flight, so nothing is backed up before .trivyignore changes.
+jdk_candidate=""
 source <(sed -n '/^remove_stale_accepted_vulnerabilities()/,/^}/p' "$script_dir/workspace.sh")
 
 mkdir -p service/security-scan/build/security-scan migrator/security-scan/build/security-scan

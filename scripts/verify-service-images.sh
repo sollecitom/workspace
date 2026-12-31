@@ -3,7 +3,19 @@
 # same Docker daemon Jib uses for output, including when Java lacks registry access.
 set -euo pipefail
 
+workspace_root="$(cd "$(dirname "$0")/.." && pwd)"
+source "$workspace_root/scripts/jdk-version.sh"
+
 base=$(awk -F= '$1 == "dockerBaseImageParam" { print $2; exit }' gradle.properties)
+# A service image runs the libraries' bytecode, so its Java major must be the repo's JDK version. This is the one path that builds images, and the last place
+# the pin's tag is visible.
+jdk_version=$(daemon_jdk_version "$PWD")
+base_tag=${base%%@*}
+base_tag=${base_tag##*/}
+if [[ "$base_tag" != *:* || "${base_tag#*:}" != "$jdk_version"-* ]]; then
+    echo "The Java image pinned in gradle.properties, $base, isn't on JDK $jdk_version, the JDK version in $daemon_jvm_properties_path: pin a $jdk_version-<variant> tag (just update-workspace does)" >&2
+    exit 1
+fi
 if [[ "$base" =~ ^([^@]+)@(sha256:[0-9a-f]{64})$ && "$base" != *://* ]]; then
     repository=${BASH_REMATCH[1]}
     digest=${BASH_REMATCH[2]}

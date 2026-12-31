@@ -2,11 +2,15 @@
 set -euo pipefail
 
 mode="${1:-install}"
+# The pipeline's module list, as the justfile passes it: the repos whose JDK version is installed, checked and moved.
+modules="${2:-}"
 export HOMEBREW_NO_AUTO_UPDATE=1
 export HOMEBREW_NO_INSTALL_CLEANUP=1
 export HOMEBREW_NO_ENV_HINTS=1
 workspace_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 holds_file="$workspace_root/policy/version-holds.txt"
+source "$workspace_root/scripts/jdk-version.sh"
+source "$workspace_root/scripts/jdk-installs.sh"
 
 require_command() {
     local command_name="$1"
@@ -47,6 +51,8 @@ is_held() {
     today="$(date +%F)"
 
     while read -r kind hold_name hold_version until reason; do
+        # A jdk hold has a shape of its own, read by jdk_hold (jdk-version.sh).
+        [ "$kind" != jdk ] || continue
         if ! [[ "$until" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}$ ]] || [ -z "$reason" ]; then
             echo "Malformed line in $holds_file: '$kind $hold_name $hold_version $until $reason' (expected: kind name version YYYY-MM-DD reason)" >&2
             exit 1
@@ -91,6 +97,7 @@ ensure_workspace_cli_tools() {
     echo "Ensuring workspace CLI tools are installed..."
     brew_formula just
     brew_formula jq
+    brew_formula gnupg
 }
 
 ensure_temurin() {
@@ -100,45 +107,40 @@ ensure_temurin() {
     /usr/libexec/java_home -V 2>&1
 }
 
-# The Homebrew cask of each JDK a repo's Gradle daemon asks for, once each. Homebrew checks a cask's download against the
-# cask's SHA-256 before installing it, while Gradle checks nothing when it downloads a daemon JDK, so every repo turns
-# Gradle's download off and the workspace installs these instead.
-daemon_jdk_casks() {
-    local properties vendor version
-
-    for properties in "$workspace_root"/*/gradle/gradle-daemon-jvm.properties; do
-        [ -f "$properties" ] || continue
-        vendor=$(sed -n 's/^toolchainVendor=//p' "$properties")
-        version=$(sed -n 's/^toolchainVersion=//p' "$properties")
-        if [ "$vendor" != ADOPTIUM ] || ! [[ "$version" =~ ^[0-9]+$ ]]; then
-            echo "$properties asks for a daemon JDK the workspace can't install: vendor '$vendor', version '$version' (expected ADOPTIUM and a major version)" >&2
-            exit 1
-        fi
-        echo "temurin@$version"
-    done | sort -u
+require_module_list() {
+    if [ -z "$modules" ]; then
+        echo "Missing the module list: run this through the justfile, which passes it" >&2
+        exit 1
+    fi
 }
 
-ensure_daemon_jdks() {
-    local casks cask
+# Installs the JDK version the listed repos name; nothing before any is cloned.
+ensure_workspace_jdk() {
+    local version
 
-    casks=$(daemon_jdk_casks)
-    echo "Ensuring the Gradle daemons' JDKs are installed via Homebrew..."
-    for cask in $casks; do
-        brew_cask "$cask"
-    done
+    require_module_list
+    version=$(workspace_jdk_version "$modules") || exit 1
+    [ -n "$version" ] || return 0
+    echo "Ensuring JDK $version, the listed repos' JDK version, is installed..."
+    install_workspace_jdk "$version" || exit 1
 }
 
-verify_daemon_jdks() {
-    local casks installed cask
+verify_workspace_jdk_installed() {
+    local version
 
-    casks=$(daemon_jdk_casks)
-    installed=$(brew list --cask -1)
-    for cask in $casks; do
-        if ! printf '%s\n' "$installed" | grep -Fxq "$cask"; then
-            echo "Missing the Gradle daemon's JDK, Homebrew cask $cask: the workspace takes daemon JDKs only from Homebrew casks, whose downloads Homebrew checks, so a JDK installed another way doesn't count. Run: just ensure-workspace-requirements" >&2
-            exit 1
-        fi
-    done
+    require_module_list
+    version=$(workspace_jdk_version "$modules") || exit 1
+    [ -n "$version" ] || return 0
+    verify_workspace_jdk "$version" || exit 1
+}
+
+remove_workspace_jdks_nobody_names() {
+    local version
+
+    require_module_list
+    version=$(workspace_jdk_version "$modules") || exit 1
+    [ -n "$version" ] || return 0
+    remove_unneeded_workspace_jdks "$version"
 }
 
 verify_runtime_requirements() {
@@ -159,19 +161,26 @@ case "$mode" in
     install|update)
         ensure_workspace_cli_tools
         ensure_temurin
-        ensure_daemon_jdks
+        ensure_workspace_jdk
         verify_runtime_requirements
         ;;
     update-java)
         ensure_temurin
-        ensure_daemon_jdks
+        ensure_workspace_jdk
         ;;
-    install-daemon-jdks)
-        ensure_daemon_jdks
+    install-jdk-version)
+        ensure_workspace_jdk
+        ;;
+    install-jdk)
+        # A JDK move's candidate, beside the current JDK version.
+        install_workspace_jdk "${3:?missing the JDK major to install}" || exit 1
+        ;;
+    remove-unneeded-jdks)
+        remove_workspace_jdks_nobody_names
         ;;
     check)
         verify_runtime_requirements
-        verify_daemon_jdks
+        verify_workspace_jdk_installed
         require_command just "Just"
         require_command jq "jq"
         ;;

@@ -12,7 +12,7 @@ Bootstrap requirements:
 Workspace-managed requirements, installed or upgraded by `just install-workspace` and `just update-workspace` (every other workspace flow only checks that they are present):
 
 1. `jq`
-2. Temurin JDK via Homebrew, and the Temurin cask of each JDK a repo's Gradle daemon asks for in `gradle/gradle-daemon-jvm.properties`
+2. Temurin JDK via Homebrew, for your shell, and the JDK version: the JDK every listed repo names in `gradle/gradle-daemon-jvm.properties`, installed from Adoptium (see below)
 3. `git`
 4. `curl`
 5. Docker with `buildx`
@@ -20,10 +20,11 @@ Workspace-managed requirements, installed or upgraded by `just install-workspace
 Notes:
 
 - Workspace install/update uses targeted Homebrew operations only. It does not run a general Homebrew upgrade.
-- `just`, `jq` and the `temurin` cask are installed if missing, and upgraded if already present, with `HOMEBREW_NO_AUTO_UPDATE=1`.
+- `just`, `jq`, `gnupg` and the `temurin` cask are installed if missing, and upgraded if already present, with `HOMEBREW_NO_AUTO_UPDATE=1`.
 - Daily flows (`build-workspace`, `pull-workspace`, standalone `license-audit`) never upgrade machine software.
-- Gradle never downloads a JDK itself: it checks no checksum when it does, so every repo sets `org.gradle.java.installations.auto-download=false`, and the daemons' JDKs come from Homebrew casks, whose downloads Homebrew checks against each cask's SHA-256. A flow on a machine missing one stops at the requirements check, naming the cask.
-- To skip a Homebrew version for a while (for example, a new JDK major that breaks the build), add a hold to `policy/version-holds.txt`: `brew temurin 27 2026-11-15 Gradle 9.8 fails on JDK 27`. The version is a prefix (`27` matches `27.0.1` and `27,35`). Until the date, upgrades to a matching version are skipped with a message. After it, the upgrade runs and the expired hold is reported so it can be removed. Malformed lines fail the run.
+- The JDK version is the `toolchainVersion` in each listed repo's `gradle/gradle-daemon-jvm.properties`, a file Gradle writes (`./gradlew updateDaemonJvm`). The Gradle daemon runs on it, and the Gradle conventions read it for the compile toolchain, the Kotlin JVM target and the test JVMs; each service's Java image is on the same major. The listed repos are the justfile's module list, and they must all name one version: the requirements check refuses otherwise, naming each repo and its version.
+- Gradle never downloads a JDK itself: it checks no checksum when it does, so every repo sets `org.gradle.java.installations.auto-download=false`. The workspace installs the JDK version itself, from Adoptium, into `~/Library/Java/JavaVirtualMachines`: the newest build Adoptium published at least seven days ago, verified by its GPG signature against the key pinned in `policy/jdk-signing-key.txt`, in a keyring of its own (your keyring is never touched). Homebrew can't hold it: it has no cask for a non-LTS major, and upgrading its `temurin` cask to a new major uninstalls the old one. A flow on a machine missing it stops at the requirements check, naming it. `cleanup` removes the workspace's JDK installs that no listed repo names any more; the workspace never installs or removes a `temurin@<major>` cask.
+- To skip a Homebrew version for a while, add a hold to `policy/version-holds.txt`: `brew temurin 27 2026-11-15 the shell stays on 26 for now`. The version is a prefix (`27` matches `27.0.1` and `27,35`). Until the date, upgrades to a matching version are skipped with a message. After it, the upgrade runs and the expired hold is reported so it can be removed. Malformed lines fail the run.
 - `just` is still a bootstrap prerequisite because you need it to run the workspace commands in the first place.
 
 ## Commands
@@ -63,7 +64,8 @@ Everything `build-workspace` does, plus:
 The maintenance pass. Everything `build-workspace` does, plus:
 
 - updates external dependency versions, container images, and Gradle wrappers, adopting a new release only once its registry has published it for at least seven days (each update prints the releases it holds back and until when)
-- to pin a Java base image digest before it is seven days old (an urgent base-OS fix, say), add a line to `policy/release-age-overrides.txt`: `image eclipse-temurin:25-jre-ubi10-minimal sha256:… 2027-01-15 reason`. It applies until the date; afterwards it is reported and ignored. Malformed lines fail the run.
+- moves the JDK version forward: before each repo's update step, it moves to the newest JDK major Adoptium has that the lowest Gradle version among the listed repos lists for running Gradle (in its distribution's Java compatibility table), whose first GA build is seven days old, that isn't held, and that every service has a Java image digest it may pin for. So the repo's update and build run on the new major, and its summary shows `JDK: 25 → 27`. Each newer major passed over shows under **Held back**, saying why. If a build fails on it, the update puts back only what the move wrote (the daemon files, the services' image pins, and `.trivyignore` where the run edited it), leaving anything changed since alone, and runs the repos again on the current version. To stop retrying a major until a date, add `jdk 28 2027-04-01 reason` to `policy/version-holds.txt`. Only a run that both updates and builds moves the JDK version.
+- to adopt a Java base image digest or a JDK build before it is seven days old (an urgent base-OS fix, say), add a line to `policy/release-age-overrides.txt`: `image eclipse-temurin:27-jre-ubi10-minimal sha256:… 2027-01-15 reason`, or `jdk 27 jdk-27.0.2+3 2027-01-15 reason`. It applies until the date; afterwards it is reported and ignored. Malformed lines fail the run.
 - runs compact license audits for each repo
 - runs each repo's cleanup policy at the end
 
