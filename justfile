@@ -31,13 +31,13 @@ cleanup:
     @:
 
 @check-workspace-requirements:
-    bash ./scripts/ensure-workspace-requirements.sh check
+    bash ./scripts/ensure-workspace-requirements.sh check '{{all_modules}}'
 
 @ensure-workspace-requirements:
-    bash ./scripts/ensure-workspace-requirements.sh install
+    bash ./scripts/ensure-workspace-requirements.sh install '{{all_modules}}'
 
 @update-java-workspace:
-    bash ./scripts/ensure-workspace-requirements.sh update-java
+    bash ./scripts/ensure-workspace-requirements.sh update-java '{{all_modules}}'
 
 @license-audit:
     bash ./scripts/workspace.sh license-audit '{{workspace_and_modules}}'

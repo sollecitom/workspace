@@ -1,0 +1,186 @@
+#!/usr/bin/env bash
+# Checks how an update picks the JDK version to move to, with Adoptium and the services' image checks stubbed and Gradle's compatibility page as it ships.
+set -uo pipefail
+
+scripts=$(cd "$(dirname "$0")" && pwd)
+sandbox=$(mktemp -d)
+trap 'rm -rf "$sandbox"' EXIT
+failures=0
+fail() { echo "FAILED: $1" >&2; failures=$(( failures + 1 )); }
+
+workspace_root="$sandbox/workspace"
+mkdir -p "$workspace_root/policy"
+export GRADLE_USER_HOME="$sandbox/gradle-home"
+source "$scripts/jdk-version.sh"
+day=$(( 24 * 60 * 60 ))
+now=$(date -u +%s)
+
+# The Java Compatibility table of Gradle 9.9.4's compatibility page, copied as it ships, with the text around it.
+compatibility_page_9_9_4() {
+    cat <<'PAGE'
+<a id="java_runtime"></a>
+## Java Runtime
+
+See the table below for the Java version supported by a specific Gradle release:
+
+<a id="java-compatibility-table"></a>
+**Java Compatibility**
+
+| Java version | Support for toolchains | Support for running Gradle |
+| --- | --- | --- |
+| 8 | N/A | 2.0 to 8.14.x |
+| 9 | N/A | 4.3 to 8.14.x |
+| 10 | N/A | 4.7 to 8.14.x |
+| 11 | N/A | 5.0 to 8.14.x |
+| 12 | N/A | 5.4 to 8.14.x |
+| 13 | N/A | 6.0 to 8.14.x |
+| 14 | N/A | 6.3 to 8.14.x |
+| 15 | 6.7 | 6.7 to 8.14.x |
+| 16 | 7.0 | 7.0 to 8.14.x |
+| 17 | 7.3 | 7.3 and after |
+| 18 | 7.5 | 7.5 and after |
+| 19 | 7.6 | 7.6 and after |
+| 20 | 8.1 | 8.3 and after |
+| 21 | 8.4 | 8.5 and after |
+| 22 | 8.7 | 8.8 and after |
+| 23 | 8.10 | 8.10 and after |
+| 24 | 8.14 | 8.14 and after |
+| 25 | 9.1.0 | 9.1.0 and after |
+| 26 | 9.4.0 | 9.4.0 and after |
+| 27 | 9.8.0 | 9.8.0 and after |
+
+> **Note**
+>
+> We only list versions in the table above once we have tested that they work without any warnings.
+
+**Embedded Kotlin version**
+
+| Embedded Kotlin version | Minimum Gradle version | Kotlin Language version |
+| --- | --- | --- |
+| 2.4.0 | 99.0 | 2.4 |
+PAGE
+}
+
+# A downloaded -all distribution of the given Gradle version, holding the given compatibility page.
+distribution() {
+    local version="$1"
+    local page="$2"
+    local folder="$GRADLE_USER_HOME/wrapper/dists/gradle-$version-all/abc123/gradle-$version/docs/userguide"
+
+    mkdir -p "$folder" && printf '%s\n' "$page" > "$folder/compatibility.md"
+}
+
+# Listed repos whose wrappers download the given Gradle versions, each naming JDK 25.
+repos() {
+    local repo=0 version
+
+    rm -rf "$workspace_root"/repo*
+    for version in "$@"; do
+        repo=$(( repo + 1 ))
+        mkdir -p "$workspace_root/repo$repo/gradle/wrapper"
+        printf 'distributionUrl=https\\://services.gradle.org/distributions/gradle-%s-all.zip\n' "$version" > "$workspace_root/repo$repo/gradle/wrapper/gradle-wrapper.properties"
+        printf 'toolchainVendor=ADOPTIUM\ntoolchainVersion=25\n' > "$workspace_root/repo$repo/$daemon_jvm_properties_path"
+    done
+    modules="workspace $(cd "$workspace_root" && ls -d repo* | tr '\n' ' ')"
+}
+
+# The stubs: Adoptium's majors, each major's first GA build published this many days ago, and the services' image checks.
+available="28 27 26 25"
+first_ga_age_days=100
+image_hold_for=""
+adoptium_available_majors() { printf '%s\n' $available; }
+adoptium_jdk_builds() { printf 'jdk-%s+35 %s https://github.com/adoptium/temurin%s-binaries/releases/download/x/a.tar.gz https://github.com/adoptium/temurin%s-binaries/releases/download/x/a.tar.gz.sig\n' "$1" "$(( now - first_ga_age_days * day ))" "$1" "$1"; }
+jdk_candidate_image_hold() { if [ "$2" = "$image_hold_for" ]; then echo "$1 has no example:$2-jre digest it may pin yet"; fi; }
+
+# Picks the candidate from JDK 25, capturing it and the lines held back.
+choose() {
+    jdk_held_lines=""
+    choose_jdk_candidate "$modules" 25 2>/dev/null
+    chosen="$jdk_candidate"
+}
+
+distribution 9.9.4 "$(compatibility_page_9_9_4)"
+repos 9.9.4 9.9.4
+
+# The cap parser reads Gradle 9.9.4's table as it ships.
+[ "$(gradle_java_cap 9.9.4)" = 27 ] || fail "Gradle 9.9.4's table caps Java at 27: $(gradle_java_cap 9.9.4)"
+
+# The candidate is the highest major Adoptium has within Gradle's cap, and each major above it is held back, saying why.
+choose
+[ "$chosen" = 27 ] || fail "the candidate is the highest major within the cap: '$chosen'"
+[ "$jdk_held_lines" = "Holding back JDK 28: Gradle 9.9.4 lists Java up to 27 for running Gradle" ] || fail "a major above the cap is held back: $jdk_held_lines"
+
+# A major whose first GA build is younger than the minimum release age is held back, and the next one down is the candidate.
+first_ga_age_days=3
+available="27 26 25"
+choose
+case "$jdk_held_lines" in "Holding back JDK 27: its first GA build, jdk-27+35, is too young: until "*) ;; *) fail "a young major is held back: $jdk_held_lines" ;; esac
+case "$jdk_held_lines" in *"Holding back JDK 26: its first GA build, jdk-26+35, is too young"*) ;; *) fail "every young major is held back: $jdk_held_lines" ;; esac
+[ -z "$chosen" ] || fail "no major old enough leaves no candidate: '$chosen'"
+
+# An unexpired override of a young first GA build lets its major move; an expired one doesn't.
+available="27 25"
+printf 'jdk 27 jdk-27+35 2999-01-01 the owner moves now\n' > "$jdk_release_age_overrides_file"
+choose
+[ "$chosen" = 27 ] || fail "an override allows a young major: '$chosen' ($jdk_held_lines)"
+printf 'jdk 27 jdk-27+35 2000-01-01 the owner moved then\n' > "$jdk_release_age_overrides_file"
+choose
+[ -z "$chosen" ] || fail "an expired override allows nothing: '$chosen'"
+printf 'jdk 27 not-a-release 2999-01-01 reason\n' > "$jdk_release_age_overrides_file"
+if choose_jdk_candidate "$modules" 25 2>/dev/null; then fail "a malformed override fails the run"; fi
+rm "$jdk_release_age_overrides_file"
+first_ga_age_days=100
+
+# A held major is held back, naming the hold; an expired hold is reported and the major moves; a malformed hold fails the run.
+printf 'jdk 27 2999-01-01 Jib fails on 27\n' > "$jdk_holds_file"
+choose
+case "$jdk_held_lines" in "Holding back JDK 27: held until 2999-01-01 (Jib fails on 27) in "*) ;; *) fail "a held major is held back: $jdk_held_lines" ;; esac
+printf 'jdk 27 2000-01-01 Jib failed on 27\n' > "$jdk_holds_file"
+expired=$(jdk_held_lines=""; choose_jdk_candidate "$modules" 25 2>&1 >/dev/null)
+choose
+[ "$chosen" = 27 ] || fail "an expired hold doesn't hold: '$chosen'"
+case "$expired" in *"Hold on JDK 27 expired on 2000-01-01"*) ;; *) fail "an expired hold is reported: $expired" ;; esac
+printf 'jdk 27 someday\n' > "$jdk_holds_file"
+if choose_jdk_candidate "$modules" 25 2>/dev/null; then fail "a malformed jdk hold fails the run"; fi
+printf 'brew temurin 27 2999-01-01 the shell stays on 26\n' > "$jdk_holds_file"
+choose
+[ "$chosen" = 27 ] || fail "a brew hold doesn't hold the JDK version: '$chosen'"
+rm "$jdk_holds_file"
+
+# A service with no digest it may pin for a major holds that major back, naming the service.
+image_hold_for=27
+choose
+[ "$jdk_held_lines" = "Holding back JDK 27: repo1 has no example:27-jre digest it may pin yet" ] || fail "a service with no digest holds the major back: $jdk_held_lines"
+image_hold_for=""
+
+# A cap that can't be read holds every newer major back: the lowest Gradle version's distribution is missing.
+repos 9.9.4 9.9.5
+available="27 25"
+repos 9.9.4 9.7.0
+choose
+[ -z "$chosen" ] || fail "a missing distribution leaves no candidate: '$chosen'"
+[ "$jdk_held_lines" = "Holding back JDK 27: the distribution of Gradle 9.7.0 isn't downloaded, so its Java compatibility table can't be read" ] || fail "a missing distribution is the reason: $jdk_held_lines"
+
+# With repos on different Gradle versions, the cap comes from the lowest one's table.
+distribution 9.7.0 "$(compatibility_page_9_9_4 | sed '/^| 27 /d')"
+available="28 27 26 25"
+choose
+[ "$chosen" = 26 ] || fail "the cap comes from the lowest Gradle version: '$chosen'"
+case "$jdk_held_lines" in *"Holding back JDK 27: Gradle 9.7.0 lists Java up to 26 for running Gradle"*) ;; *) fail "the lowest Gradle version names the cap: $jdk_held_lines" ;; esac
+
+# A table in which no row qualifies holds the candidate back.
+distribution 9.7.0 "$(compatibility_page_9_9_4 | sed 's/ and after |/ to 9.9.x |/')"
+choose
+[ -z "$chosen" ] || fail "a table with no qualifying row leaves no candidate: '$chosen'"
+case "$jdk_held_lines" in *"Holding back JDK 27: Gradle 9.7.0's Java compatibility table lists no Java version for running Gradle that this check can read"*) ;; *) fail "a table with no qualifying row is the reason: $jdk_held_lines" ;; esac
+
+# A row whose “X and after” names a Gradle version later than the distribution's own doesn't count, and nor does a “… to 8.14.x” row.
+[ "$(compatibility_page_9_9_4 | sed 's/^| 27 | 9.8.0 | 9.8.0 and after |/| 27 | 9.8.0 | 9.10.0 and after |/' | java_cap_from_compatibility_table 9.9.4)" = 26 ] || fail "a row for a later Gradle version doesn't count"
+[ "$(compatibility_page_9_9_4 | awk '/^\| 1[0-9] |^\| 2[0-9] /{ next } { print }' | java_cap_from_compatibility_table 9.9.4)" = "" ] || fail "rows reading “to 8.14.x” don't count"
+[ "$(compatibility_page_9_9_4 | java_cap_from_compatibility_table 9.8.0)" = 27 ] || fail "a row whose Gradle version is the distribution's own counts"
+
+if [ "$failures" -gt 0 ]; then
+    echo "jdk-version.sh: $failures check(s) failed" >&2
+    exit 1
+fi
+echo "jdk-version.sh: all checks passed"

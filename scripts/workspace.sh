@@ -15,18 +15,11 @@ workspace_events_file=""
 last_recipe_log_file=""
 license_audit_runner_ready=0
 base_image_properties=""
-base_image_follow_latest=0
-base_image_fallback_allowed=0
 base_image_repository=""
 base_image_variant=""
 base_image_current_param=""
 base_image_candidate_param=""
-base_image_candidate_tag=""
-base_image_fallback_param=""
-base_image_fallback_tag=""
-base_image_latest_major=""
-base_image_target_major=""
-base_image_gradle_backup=""
+base_image_pin_was_present=0
 base_image_update_skip_reason=""
 # A base image digest is pinned only once Docker Hub has carried it this long, so a malicious release can be found and pulled before we pin it.
 readonly minimum_base_image_age_days=7
@@ -34,6 +27,17 @@ readonly minimum_base_image_age_days=7
 readonly base_image_digests_file_name="base-image-digests.txt"
 # Digests that may be pinned before the minimum release age, each until a date (format in the file).
 readonly release_age_overrides_file="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)/policy/release-age-overrides.txt"
+workspace_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+source "$workspace_root/scripts/jdk-version.sh"
+source "$workspace_root/scripts/jdk-move.sh"
+# The JDK version an update is moving every listed repo to, while the move is in flight; empty otherwise (see jdk-move.sh).
+jdk_candidate=""
+# The JDK version the listed repos named when the run started.
+jdk_current=""
+# The JDK moves held back in this run, for the update summary.
+jdk_held_lines=""
+# The repo whose build failed on the candidate, which puts every repo back and runs the module loop again.
+jdk_candidate_failed_in=""
 
 cleanup() {
     cd "$start_dir"
@@ -47,14 +51,15 @@ cleanup() {
     if [ -n "$last_recipe_log_file" ]; then
         rm -f "$last_recipe_log_file"
     fi
-    if [ -n "$base_image_gradle_backup" ]; then
-        rm -f "$base_image_gradle_backup"
-    fi
 }
 
 on_exit() {
     local exit_code="$?"
     if [ "$exit_code" -ne 0 ]; then restore_base_image_files; fi
+    if [ "$exit_code" -ne 0 ] && [ -n "$jdk_candidate" ]; then
+        echo "Putting back what the move to JDK $jdk_candidate wrote, so every repo stays on JDK $jdk_current..." >&2
+        restore_jdk_move_entries
+    fi
     cleanup
     exit "$exit_code"
 }
@@ -117,27 +122,18 @@ record_held_releases_of_last_recipe() {
 
 reset_base_image_state() {
     base_image_properties=""
-    base_image_follow_latest=0
-    base_image_fallback_allowed=0
     base_image_repository=""
     base_image_variant=""
     base_image_current_param=""
     base_image_candidate_param=""
-    base_image_candidate_tag=""
-    base_image_fallback_param=""
-    base_image_fallback_tag=""
-    base_image_latest_major=""
-    base_image_target_major=""
+    base_image_pin_was_present=0
     base_image_update_skip_reason=""
-    if [ -n "$base_image_gradle_backup" ]; then
-        rm -f "$base_image_gradle_backup"
-    fi
-    base_image_gradle_backup=""
 }
 
 ensure_workspace_requirements() {
     local mode="$1"
-    bash "$start_dir/scripts/ensure-workspace-requirements.sh" "$mode"
+    shift
+    bash "$start_dir/scripts/ensure-workspace-requirements.sh" "$mode" "$modules" "$@"
 }
 
 base_image_updates_supported() {
@@ -275,16 +271,6 @@ fetch_matching_tags() {
         | jq -r --arg variant "$variant" '.tags[] | select(test("^[0-9]+-" + ($variant | gsub("\\."; "\\\\.")) + "$"))'
 }
 
-resolve_latest_tag() {
-    local repository="$1"
-    local variant="$2"
-
-    fetch_matching_tags "$repository" "$variant" \
-        | awk -F- '{ print $1 " " $0 }' \
-        | sort -nr \
-        | awk 'NR == 1 { print $2 }'
-}
-
 resolve_tag_for_major() {
     local repository="$1"
     local variant="$2"
@@ -374,7 +360,7 @@ active_release_age_override() {
     [ -f "$release_age_overrides_file" ] || return 0
     today=$(date -u +%F)
     while read -r kind line_image line_digest until reason; do
-        case "$kind" in ''|'#'*) continue ;; esac
+        case "$kind" in ''|'#'*|jdk) continue ;; esac
         if ! [[ "$kind" = image && "$line_digest" =~ ^sha256:[0-9a-f]{64}$ && "$until" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}$ && -n "$reason" ]]; then
             echo "Malformed line in $release_age_overrides_file: $kind $line_image $line_digest $until $reason" >&2
             return 1
@@ -447,31 +433,10 @@ adoptable_image_reference() {
     fi
 }
 
-image_tag_from_ref() {
-    local reference="$1"
-    local without_digest
-
-    without_digest="${reference%%@*}"
-    if [ -z "$without_digest" ] || [[ "$without_digest" != *:* ]]; then
-        return 0
-    fi
-
-    printf '%s\n' "${without_digest##*:}"
-}
-
-image_major_from_ref() {
-    local tag
-    tag=$(image_tag_from_ref "$1")
-    if [ -n "$tag" ]; then
-        printf '%s\n' "${tag%%-*}"
-    fi
-}
-
+# Pins the newest digest of the repo's Java image tag it may pin: the tag is <JDK version>-<variant>, so the image's major is always the repo's JDK version.
 prepare_base_image_policy() {
-    local current_major
-    local candidate_major
-    local configured_major
-    local latest_tag
+    local module="$1"
+    local jdk_version
     local target_tag
 
     reset_base_image_state
@@ -480,11 +445,14 @@ prepare_base_image_policy() {
 
     [ -f gradle.properties ] || return 0
 
+    if grep -q '^dockerBaseImageMajor=' gradle.properties; then
+        echo "dockerBaseImageMajor in $(pwd)/gradle.properties is removed: the image follows the JDK version in $daemon_jvm_properties_path" >&2
+        exit 1
+    fi
     base_image_repository=$(property_value gradle.properties dockerBaseImageRepository)
     base_image_variant=$(property_value gradle.properties dockerBaseImageVariant)
-    configured_major=$(property_value gradle.properties dockerBaseImageMajor)
 
-    if [ -z "$base_image_repository" ] || [ -z "$base_image_variant" ] || [ -z "$configured_major" ]; then
+    if [ -z "$base_image_repository" ] || [ -z "$base_image_variant" ]; then
         return 0
     fi
 
@@ -494,54 +462,51 @@ prepare_base_image_policy() {
     fi
 
     base_image_current_param=$(property_value gradle.properties dockerBaseImageParam)
-    current_major=$(image_major_from_ref "$base_image_current_param")
+    if grep -q '^dockerBaseImageParam=' gradle.properties; then base_image_pin_was_present=1; fi
+    jdk_version=$(daemon_jdk_version "$PWD") || exit 1
 
-    base_image_gradle_backup=$(mktemp)
-    cp gradle.properties "$base_image_gradle_backup"
-
-    latest_tag=$(resolve_latest_tag "$base_image_repository" "$base_image_variant")
-    if [ -z "$latest_tag" ]; then
-        echo "Failed to resolve a matching base image tag for ${base_image_repository} (${base_image_variant})" >&2
+    target_tag=$(resolve_tag_for_major "$base_image_repository" "$base_image_variant" "$jdk_version")
+    if [ -z "$target_tag" ]; then
+        echo "Failed to resolve ${base_image_repository}:${jdk_version}-${base_image_variant}" >&2
         exit 1
     fi
 
-    base_image_latest_major="${latest_tag%%-*}"
-
-    if [ "$configured_major" = "latest" ]; then
-        base_image_follow_latest=1
-        base_image_target_major="$base_image_latest_major"
-        target_tag="$latest_tag"
-    else
-        base_image_target_major="$configured_major"
-        target_tag=$(resolve_tag_for_major "$base_image_repository" "$base_image_variant" "$base_image_target_major")
-        if [ -z "$target_tag" ]; then
-            echo "Failed to resolve ${base_image_repository}:${base_image_target_major}-${base_image_variant}" >&2
-            exit 1
-        fi
-        if [ -n "$base_image_latest_major" ] && [ "$base_image_latest_major" -gt "$base_image_target_major" ]; then
-            append_workspace_event "Java image pinned: staying on major ${base_image_target_major} while ${base_image_latest_major} is available."
-        fi
-    fi
-
-    base_image_candidate_tag="$target_tag"
     base_image_candidate_param=$(adoptable_image_reference "$base_image_repository" "$target_tag" "$base_image_current_param") || exit 1
     base_image_properties="$PWD/gradle.properties"
-    if [ -n "$base_image_candidate_param" ]; then
+    if [ -n "$base_image_candidate_param" ] && [ "$base_image_candidate_param" != "$base_image_current_param" ]; then
+        if [ -n "$jdk_candidate" ]; then
+            back_up_property_before_write "$module" gradle.properties dockerBaseImageParam "$base_image_candidate_param"
+        fi
         set_property_value "$base_image_properties" dockerBaseImageParam "$base_image_candidate_param"
     fi
-    candidate_major=$(image_major_from_ref "$base_image_candidate_param")
+}
 
+# Why a service can't move to the given JDK major yet, or nothing when it can (or isn't a service): it needs a digest of <major>-<variant> it may pin. The
+# function that picks the pin falls back to the reference already pinned when none qualifies, which counts as no digest here. Checking records the tag's
+# digests, so their minimum release age starts counting before the move.
+jdk_candidate_image_hold() {
+    local repo="$1"
+    local major="$2"
+    local properties="$start_dir/$repo/gradle.properties"
+    local repository variant tag pinned reference
 
-    if [ "$base_image_follow_latest" -eq 1 ] && [ -n "$current_major" ] && [ -n "$candidate_major" ] && [ "$candidate_major" -gt "$current_major" ]; then
-        local fallback_tag
-        base_image_fallback_allowed=1
-        fallback_tag=$(resolve_tag_for_major "$base_image_repository" "$base_image_variant" "$current_major")
-        if [ -z "$fallback_tag" ]; then
-            echo "Failed to resolve fallback image ${base_image_repository}:${current_major}-${base_image_variant}" >&2
-            exit 1
-        fi
-        base_image_fallback_tag="$fallback_tag"
-        base_image_fallback_param=$(adoptable_image_reference "$base_image_repository" "$fallback_tag" "$base_image_current_param") || exit 1
+    [ -f "$properties" ] || return 0
+    repository=$(property_value "$properties" dockerBaseImageRepository)
+    variant=$(property_value "$properties" dockerBaseImageVariant)
+    [ -n "$repository" ] && [ -n "$variant" ] || return 0
+    if ! base_image_updates_supported; then
+        printf "%s's Java image can't be checked: %s\n" "$repo" "$base_image_update_skip_reason"
+        return 0
+    fi
+    tag=$(resolve_tag_for_major "$repository" "$variant" "$major")
+    if [ -z "$tag" ]; then
+        printf 'Docker Hub has no %s:%s-%s image for %s\n' "$repository" "$major" "$variant" "$repo"
+        return 0
+    fi
+    pinned=$(property_value "$properties" dockerBaseImageParam)
+    reference=$(cd "$start_dir/$repo" && adoptable_image_reference "$repository" "$tag" "$pinned" 2>/dev/null) || reference=""
+    if [ "${reference%@*}" != "$repository:$tag" ]; then
+        printf '%s has no %s:%s digest it may pin yet (minimum release age %s days, or an override in %s)\n' "$repo" "$repository" "$tag" "$minimum_base_image_age_days" "$release_age_overrides_file"
     fi
 }
 
@@ -549,26 +514,14 @@ restore_base_image_files() {
     [ -n "$base_image_properties" ] || return 0
     local pin
     pin=$(property_value "$base_image_properties" dockerBaseImageParam)
-    if [ "$pin" = "$base_image_candidate_param" ] || [ "$pin" = "$base_image_fallback_param" ]; then
-        if grep -q '^dockerBaseImageParam=' "$base_image_gradle_backup"; then
+    if [ "$pin" = "$base_image_candidate_param" ] && [ "$pin" != "$base_image_current_param" ]; then
+        if [ "$base_image_pin_was_present" -eq 1 ]; then
             set_property_value "$base_image_properties" dockerBaseImageParam "$base_image_current_param"
         else
             sed -i '' '/^dockerBaseImageParam=/d' "$base_image_properties"
         fi
     fi
     base_image_properties=""
-}
-
-apply_base_image_fallback() {
-    [ "$base_image_fallback_allowed" -eq 1 ] || return 1
-
-    set_property_value gradle.properties dockerBaseImageParam "$base_image_fallback_param"
-
-    local message="Java image fallback: ${base_image_candidate_tag} failed build; kept ${base_image_fallback_tag}."
-    append_workspace_event "$message"
-    if [ -n "$pipeline_update_summary_file" ]; then
-        printf '  %s\n' "$message" >> "$pipeline_update_summary_file"
-    fi
 }
 
 remove_stale_accepted_vulnerabilities() {
@@ -596,11 +549,18 @@ remove_stale_accepted_vulnerabilities() {
     done <<< "$scan_projects"
     [ "${#stale_files[@]}" -gt 0 ] || return 0
 
+    cp "$ignore_file" "${ignore_file}.updated"
     for id in $(for stale_file in "${stale_files[@]}"; do sort -u "$stale_file"; done | sort | uniq -c | awk -v scans="${#stale_files[@]}" '$1 == scans { print $2 }'); do
-        awk -v id="$id" '{ entry = $0; sub(/#.*/, "", entry); gsub(/[[:space:]]/, "", entry); if (entry != id) print }' "$ignore_file" > "${ignore_file}.tmp"
-        mv "${ignore_file}.tmp" "$ignore_file"
+        awk -v id="$id" '{ entry = $0; sub(/#.*/, "", entry); gsub(/[[:space:]]/, "", entry); if (entry != id) print }' "${ignore_file}.updated" > "${ignore_file}.tmp"
+        mv "${ignore_file}.tmp" "${ignore_file}.updated"
         messages+=("Accepted vulnerability ${id} removed from .trivyignore: no image reports it any more.")
     done
+    if cmp -s "$ignore_file" "${ignore_file}.updated"; then
+        rm -f "${ignore_file}.updated"
+    else
+        if [ -n "$jdk_candidate" ]; then back_up_file_before_write "$module" "$ignore_file" "${ignore_file}.updated"; fi
+        mv "${ignore_file}.updated" "$ignore_file"
+    fi
     if [ "${#messages[@]}" -eq 0 ]; then
         accepted_count=$(awk '{ sub(/#.*/, ""); if ($0 ~ /[^[:space:]]/) count++ } END { print count + 0 }' "$ignore_file")
         messages+=(".trivyignore: no stale entries (${accepted_count} accepted).")
@@ -890,11 +850,15 @@ run_module_update() {
 
     print_header "Updating" "$module"
     cd_module "$module"
-    prepare_base_image_policy
+    prepare_base_image_policy "$module"
     WORKSPACE_UPDATE_EVENTS_FILE="$workspace_events_file" run_just_recipe_with_gradle_lock_retry update-all
     record_held_releases_of_last_recipe
     if [ -n "$summary_file" ]; then
         module_summary=$(collect_module_summary)
+        if [ "$module" = workspace ] && [ -n "$jdk_held_lines" ]; then
+            module_summary="${jdk_held_lines}${module_summary:+
+$module_summary}"
+        fi
         append_module_summary "$summary_file" "$module" "$module_summary" "No dependencies were updated."
     fi
     if [ "$keep_state" -eq 0 ]; then
@@ -917,18 +881,23 @@ run_module_update_internal() {
     echo "✓ $module internal dependencies updated successfully"
 }
 
+# A failed build exits, as it always has, unless a JDK move is in flight: then the run puts every repo back and goes round again without it.
+fail_build() {
+    local module="$1"
+
+    [ -n "$jdk_candidate" ] || exit 1
+    jdk_candidate_failed_in="$module"
+}
+
 run_module_build() {
     local module="$1"
     local keep_state="${2:-0}"
 
     print_header "Building" "$module"
     cd_module "$module"
-    if run_just_recipe_with_gradle_lock_retry build; then
-        :
-    elif apply_base_image_fallback; then
-        run_just_recipe_with_gradle_lock_retry build
-    else
-        exit 1
+    if ! run_just_recipe_with_gradle_lock_retry build; then
+        fail_build "$module"
+        return 0
     fi
     if [ -n "$summary_file" ]; then
         module_summary=$(collect_module_summary)
@@ -949,12 +918,9 @@ run_module_rebuild() {
 
     print_header "Rebuilding" "$module"
     cd_module "$module"
-    if run_just_recipe_with_gradle_lock_retry rebuild; then
-        :
-    elif apply_base_image_fallback; then
-        run_just_recipe_with_gradle_lock_retry rebuild
-    else
-        exit 1
+    if ! run_just_recipe_with_gradle_lock_retry rebuild; then
+        fail_build "$module"
+        return 0
     fi
     if [ "$keep_state" -eq 0 ]; then
         clear_workspace_events
@@ -1009,9 +975,18 @@ ensure_license_audit_runner() {
     echo "✓ License audit runner prepared successfully"
 }
 
+# The JDK the licence-audit runner runs on: tools' JDK version, which its Gradle compiled it for. It's the one JVM the workspace runs outside Gradle.
+license_audit_runner_java_home() {
+    local jdk_version
+
+    jdk_version=$(daemon_jdk_version "$start_dir/tools") || return 1
+    /usr/libexec/java_home -v "$jdk_version"
+}
+
 run_module_license_audit() {
     local module="$1"
     local compact_mode="${2:-0}"
+    local java_home
 
     if [ "$module" = "workspace" ]; then
         echo "Skipping license audit for workspace; no repo-level dependencies to scan."
@@ -1021,10 +996,11 @@ run_module_license_audit() {
     ensure_license_audit_runner
     print_header "Auditing licenses for" "$module"
     cd "$start_dir/tools"
+    java_home=$(license_audit_runner_java_home) || exit 1
     if [ "$compact_mode" -eq 1 ]; then
-        ./modules/license-audit/app/build/install/tools-license-audit-app/bin/tools-license-audit-app workspace --compact "$module"
+        JAVA_HOME="$java_home" ./modules/license-audit/app/build/install/tools-license-audit-app/bin/tools-license-audit-app workspace --compact "$module"
     else
-        ./modules/license-audit/app/build/install/tools-license-audit-app/bin/tools-license-audit-app workspace "$module"
+        JAVA_HOME="$java_home" ./modules/license-audit/app/build/install/tools-license-audit-app/bin/tools-license-audit-app workspace "$module"
     fi
     echo "✓ $module license audit completed successfully"
 }
@@ -1115,6 +1091,17 @@ pipeline_includes_step() {
     return 1
 }
 
+# Once the last repo's build passes on the candidate, the move is committed: its backups go, and nothing is put back after.
+commit_jdk_move_after_last_build() {
+    local module="$1"
+
+    [ -n "$jdk_candidate" ] && [ "$module" = "${modules##* }" ] || return 0
+    commit_jdk_move
+    echo "✓ Every listed repo moved from JDK $jdk_current to JDK $jdk_candidate"
+    jdk_current="$jdk_candidate"
+    jdk_candidate=""
+}
+
 run_module_pipeline() {
     local module="$1"
     shift
@@ -1131,6 +1118,9 @@ run_module_pipeline() {
             update)
                 has_pending_base_image_state=1
                 summary_file="$pipeline_update_summary_file"
+                if [ -n "$jdk_candidate" ] && [ -f "$start_dir/$module/$daemon_jvm_properties_path" ]; then
+                    move_repo_to_jdk_candidate "$module"
+                fi
                 run_module_update "$module" 1
                 ;;
             update-internal)
@@ -1141,19 +1131,23 @@ run_module_pipeline() {
                 summary_file=""
                 if [ "$has_pending_base_image_state" -eq 1 ]; then
                     run_module_build "$module" 1
+                    [ -z "$jdk_candidate_failed_in" ] || return 0
                     remove_stale_accepted_vulnerabilities "$module"
                 else
                     run_module_build "$module"
                 fi
+                commit_jdk_move_after_last_build "$module"
                 ;;
             rebuild)
                 summary_file=""
                 if [ "$has_pending_base_image_state" -eq 1 ]; then
                     run_module_rebuild "$module" 1
+                    [ -z "$jdk_candidate_failed_in" ] || return 0
                     remove_stale_accepted_vulnerabilities "$module"
                 else
                     run_module_rebuild "$module"
                 fi
+                commit_jdk_move_after_last_build "$module"
                 ;;
             publish)
                 summary_file=""
@@ -1193,6 +1187,50 @@ run_module_pipeline() {
     fi
 }
 
+# Only a run that both updates and builds moves the JDK version, so every other flow sees the repos on one version.
+pipeline_moves_jdk() {
+    pipeline_includes_step update "$@" && { pipeline_includes_step build "$@" || pipeline_includes_step rebuild "$@"; }
+}
+
+# A hard kill can leave a move's backups behind; the next update puts them back before anything else.
+recover_interrupted_jdk_move() {
+    jdk_move_entries_exist || return 0
+    print_header "Putting back what an interrupted JDK move wrote in" "the listed repos"
+    restore_jdk_move_entries
+}
+
+# Picks this run's candidate and prepares it: installs its JDK beside the current one, and has Gradle write its daemon file once, in the first listed repo.
+prepare_jdk_move() {
+    local first_repo
+
+    jdk_current=$(workspace_jdk_version "$modules") || exit 1
+    [ -n "$jdk_current" ] || return 0
+    choose_jdk_candidate "$modules" "$jdk_current" || exit 1
+    [ -n "$jdk_candidate" ] || return 0
+    first_repo=$(listed_repos "$modules" | head -n 1)
+    print_header "Preparing the move to JDK $jdk_candidate in" "$first_repo"
+    ensure_workspace_requirements install-jdk "$jdk_candidate"
+    write_jdk_candidate_daemon_file "$first_repo" "$jdk_candidate" || exit 1
+}
+
+# A build failed on the candidate: every repo goes back to the current JDK version, the summaries start again, and the module loop runs again without it.
+hold_back_failed_jdk_move() {
+    local file
+
+    cd "$start_dir"
+    restore_jdk_move_entries
+    hold_jdk_move "Holding back JDK $jdk_candidate: the build failed on it in $jdk_candidate_failed_in (see its output above); every repo stays on JDK $jdk_current; to stop retrying until a date, add \`jdk $jdk_candidate YYYY-MM-DD reason\` to policy/version-holds.txt"
+    jdk_candidate=""
+    jdk_candidate_failed_in=""
+    # The licence-audit runner may have been reinstalled for the candidate, so it is prepared again on the current JDK version.
+    license_audit_runner_ready=0
+    for file in "$pipeline_update_summary_file" "$pipeline_internal_update_summary_file" "$pipeline_build_summary_file" "${pipeline_build_summary_file:+$pipeline_build_summary_file.totals}"; do
+        if [ -n "$file" ]; then : > "$file"; fi
+    done
+    clear_workspace_events
+    reset_base_image_state
+}
+
 run_execute_pipeline() {
     shift 2
     local steps=("$@")
@@ -1206,9 +1244,14 @@ run_execute_pipeline() {
     validate_workspace_recipes "${steps[@]}"
 
     if pipeline_includes_step update "${steps[@]}"; then
+        recover_interrupted_jdk_move
         ensure_workspace_requirements update
     elif execute_requires_workspace_requirements "${steps[@]}"; then
         ensure_workspace_requirements check
+    fi
+    jdk_held_lines=""
+    if pipeline_moves_jdk "${steps[@]}"; then
+        prepare_jdk_move
     fi
 
     # Summaries only need to survive this run, so they are plain temp files cleaned up by cleanup().
@@ -1233,14 +1276,22 @@ run_execute_pipeline() {
     fi
 
     modules_started_at="$SECONDS"
-    for module in $modules; do
-        module_started_at="$SECONDS"
-        module_tests_run_now=""
-        run_module_pipeline "$module" "${steps[@]}"
-        if [ -n "$pipeline_build_summary_file" ]; then
-            record_module_build_summary "$module" $((SECONDS - module_started_at))
-        fi
+    while :; do
+        for module in $modules; do
+            module_started_at="$SECONDS"
+            module_tests_run_now=""
+            run_module_pipeline "$module" "${steps[@]}"
+            [ -z "$jdk_candidate_failed_in" ] || break
+            if [ -n "$pipeline_build_summary_file" ]; then
+                record_module_build_summary "$module" $((SECONDS - module_started_at))
+            fi
+        done
+        [ -n "$jdk_candidate_failed_in" ] || break
+        hold_back_failed_jdk_move
     done
+    if pipeline_includes_step cleanup "${steps[@]}"; then
+        ensure_workspace_requirements remove-unneeded-jdks
+    fi
 
     if [ -n "$pipeline_update_summary_file" ]; then
         summary_file="$pipeline_update_summary_file"
@@ -1289,8 +1340,8 @@ case "$command_name" in
             git clone "git@github.com:sollecitom/$module.git"
             echo "✓ $module cloned"
         done
-        # The daemons' JDKs are named by the repos' own files, so a fresh workspace can only install them once it has cloned the repos.
-        ensure_workspace_requirements install-daemon-jdks
+        # The JDK version is named by the repos' own files, so a fresh workspace can only install it once it has cloned the repos.
+        ensure_workspace_requirements install-jdk-version
 
         (
             cd "$start_dir"
