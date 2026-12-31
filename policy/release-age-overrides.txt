@@ -13,3 +13,4 @@
 # Examples:
 # image eclipse-temurin:27-jre-ubi10-minimal sha256:83294cb6709f96553833aec5bdf60057860d034e47c3ded4edf183bdd142508a 2027-01-15 CVE-2027-0001 fix in the base OS
 # jdk 27 jdk-27.0.2+3 2027-01-15 CVE-2027-0002 fix in the JDK
+image eclipse-temurin:27-jre-ubi10-minimal sha256:175424d8f5919b1f968c7394539fbee9b81e6ca674ef59f3e28cd237585199d2 2027-01-05 owner moves to JDK 27 now
