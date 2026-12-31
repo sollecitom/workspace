@@ -1,11 +1,12 @@
 # Review guide: the tests’ diffs
 
 > Companion to /Users/msollecito/coding/workspace/analysis/library-feature-adoption/REVIEW-GUIDE.md (“Tests to
-> review”); written 30 December 2026 and brought up to batch K at 23:15 UTC. For each test there it shows the
-> important lines, copied from the source at the commit named above each block. A changed test shows its old and new
-> lines (`-`/`+`). A new test shows its key lines as `+`, since there is no before. Where the test pins a main-code
-> change, the main-code lines follow, before and after. `…` marks elided lines. “main” means the branch head as of
-> this writing: swissknife `ee9bcd0f`, pillar `0dcedfe`, element-service-example `e3c3012`, gradle-plugins `c7c79ba`.
+> review”); written 30 December 2026, brought up to batch K at 23:15 UTC and to batch L on 31 December 2026,
+> 00:27 UTC. For each test there it shows the important lines, copied from the source at the commit named above each
+> block. A changed test shows its old and new lines (`-`/`+`). A new test shows its key lines as `+`, since there is
+> no before. Where the test pins a main-code change, the main-code lines follow, before and after. `…` marks elided
+> lines. “main” means the branch head as of this writing: swissknife `4c6a13bb`, pillar `5235407`,
+> element-service-example `54ede89`, gradle-plugins `c7c79ba`.
 
 ## HTTP
 
@@ -134,7 +135,7 @@ new):
 +        assertThat(response.status.description).contains("not standard JSON")
 ```
 
-pillar main `0dcedfe`, the same test today (later commits moved the reason from the status line into a typed body):
+pillar main `5235407`, the same test today (later commits moved the reason from the status line into a typed body):
 
 ```diff
 +        assertThat(response.status).isEqualTo(BAD_REQUEST)
@@ -430,9 +431,81 @@ swissknife `9032c427` and `348d4580`, `JsonSchema.kt` (main code) and `JsonSchem
 K6 halts on a `StackOverflowError`, so every reader that recurses over request input had to be capped first. Yauaa
 recurses with a User-Agent’s nesting, and json-sKema with the JSON’s. A body 512 deep overflowed a request thread
 against a self-referring schema, so validation refuses JSON deeper than 32 before it starts. Batch K renamed the
-constant `DEFAULT_MAX_VALIDATED_NESTING_DEPTH` and made the depth a parameter (entry 12). The concurrency gate’s test
-(`ConcurrentAnalysesTests`) is moot: the gate is being removed on swissknife branch `remove-ua-gate`, which lands
-with the next release.
+constant `DEFAULT_MAX_VALIDATED_NESTING_DEPTH` and made the depth a parameter (entry 12).
+
+swissknife `9815f5cc` (batch L), `YauaaClientInfoAnalyzer.kt` (main code; the gate as K11 left it, `45869008`, then
+removed):
+
+```diff
+-val ClientInfoAnalyzer.Companion.instance: ClientInfoAnalyzer get() = YauaaClientInfoAnalyzer.ofTheProcess
++val ClientInfoAnalyzer.Companion.instance: ClientInfoAnalyzer get() = YauaaClientInfoAnalyzer
+…
+-internal class YauaaClientInfoAnalyzer(private val concurrentAnalyses: Semaphore, private val permitWait: Duration = PERMIT_WAIT) : ClientInfoAnalyzer {
++private object YauaaClientInfoAnalyzer : Loggable(), ClientInfoAnalyzer {
+…
+-        if (!aPermitWithinTheWait()) {
+-            recordASkippedAnalysis()
+-            return ClientInfo.unknown
+-        }
+-        val userAgent = try {
+-            analyzer.parse(userAgentValue)
+-        } finally {
+-            concurrentAnalyses.release()
+-        }
++        val userAgent = analyzer.parse(userAgentValue)
+…
+-        /** The process's analyzer: a permit per two available processors, at least one. */
+-        val ofTheProcess: ClientInfoAnalyzer by lazy { withAPermitPerTwoProcessors() }
+…
+-        // Built once, on first use, for every instance: building it loads Yauaa's rules, which takes seconds and much memory.
+-        private val analyzer by lazy { UserAgentAnalyzer.newBuilder().hideMatcherLoadStats().withAllFields().withUserAgentMaxLength(MAXIMUM_PARSED_USER_AGENT_LENGTH).build() }
+```
+
+swissknife `937e3b13` (batch L), `YauaaClientInfoAnalyzer.kt` (main code; `9815f5cc` had kept the lazy build):
+
+```diff
+-    // Built on first use: building it loads Yauaa's rules, which takes seconds and much memory.
+-    private val analyzer by lazy { UserAgentAnalyzer.newBuilder().hideMatcherLoadStats().withAllFields().withUserAgentMaxLength(MAXIMUM_PARSED_USER_AGENT_LENGTH).build() }
++    // Built on the first reference to the analyzer, which a service makes while wiring its filters at start: building it loads Yauaa's rules, which takes seconds and much memory, so no request waits for it.
++    private val analyzer = UserAgentAnalyzer.newBuilder().hideMatcherLoadStats().withAllFields().withUserAgentMaxLength(MAXIMUM_PARSED_USER_AGENT_LENGTH).build()
+```
+
+swissknife `9815f5cc` and `937e3b13` (batch L), `ConcurrentAnalysesTests.kt` (test, changed; the three gate cases,
+`an analysis finding no permit free within its wait …`, `an analysis interrupted while waiting for a permit …` and
+`an analysis gives its permit back …`, removed):
+
+```diff
+-    fun `ordinary traffic of distinct real User-Agents gets its clients analysed`() {
+-        val analyzer = YauaaClientInfoAnalyzer.withAPermitPerTwoProcessors()
+-        PreHeatCases.USERAGENTS.filterNot { it in DISTINCT_REAL_USER_AGENTS }.forEach { val _ = analyzer(it) }
+…
+-        assertThat(analyzer.skippedAnalyses).isLessThanOrEqualTo(TOLERATED_SKIPPED_ANALYSES)
+-        assertThat(clients.count { it == ClientInfo.unknown }.toLong()).isEqualTo(analyzer.skippedAnalyses)
++    private val analyzer = ClientInfoAnalyzer.instance
++    fun `analysing distinct real user agents all at once`() {
++        val clients = DISTINCT_REAL_USER_AGENTS.analysedAllAtOnce()
++        assertThat(clients).each { it.isNotEqualTo(ClientInfo.unknown) }
++    }
+…
++        val start = CountDownLatch(1)
++        val analyses = map { userAgent ->
++            executor.submit<ClientInfo> {
++                start.await()
++                analyzer(userAgent)
++            }
++        }
++        start.countDown()
+```
+
+K11’s gate let one analysis per two processors run at once and gave an unknown client to a request that found none
+free within 5 ms, so under concurrency, and while the first analysis built Yauaa’s rules, some requests lost their
+client info. The owner removed it (“Keep it unchecked … we can do this at gateway level at some point. Remove the
+limit”); the caps stay. The owner also decided the analyser is built at start, as before K11: Yauaa’s rules load on
+the first reference to `ClientInfoAnalyzer.instance`, which pillar’s gateway filter makes when a gateway service
+builds it, so no request waits for them. No service in modulith-example, element-service-example or examples uses
+that filter, so none loads Yauaa today. The test releases 50 distinct real User-Agents at once and checks each gets
+its client. Yauaa 8.4.0’s matcher holds a lock for the whole match, so those analyses run one after another: the
+test shows concurrent callers each get their client, not analyses running in parallel.
 
 <a id="t12"></a>
 ### 12. Validation’s nesting depth is the caller’s to set, 32 by default
@@ -641,10 +714,59 @@ A missing or unsupported type is code not yet deployed, so it now retries in pla
 halting. The `catch (error: Throwable)` retried an `OutOfMemoryError` for ever. Each attempt now runs under the
 failure policy, so a fatal failure reaches the halter (Pulsar step 9 and J5).
 
+pillar main `5235407`, `MessagingEventProcessor.kt` (main code, unchanged by batch L; the reports from `a40d94a`):
+
+```diff
++                val failure = suspendCatchingFailures { action() }.exceptionOrNull() ?: return
++                failures++
+…
++                    Step.Processing -> processingFailed(failure, failures, retryDelay)
+…
++                delay(retryDelay)
++                retryDelay = retry.delayAfter(retryDelay)
++            }
++        } finally {
++            if (failures > 0) processingEnded()
+```
+
+pillar `45069d9` and `0b32739` (batch L), `MessagingEventProcessorTests.kt` (test, changed; the first case shown, the
+other three change the same way):
+
+```diff
+-        val outcome = processingFor(10.minutes, untyped)
++        val outcome = processingFor(5.seconds, untyped)
+         assertThat(outcome).neverProcessedOrAcknowledged()
++        assertThat(outcome.reports).containsExactly(
++            SourceReport.ProcessingFailed(attempt = 1, retryingIn = 1.seconds, at = 0.seconds),
++            SourceReport.ProcessingFailed(attempt = 2, retryingIn = 2.seconds, at = 1.seconds),
++            SourceReport.ProcessingFailed(attempt = 3, retryingIn = 4.seconds, at = (1 + 2).seconds),
++            SourceReport.ProcessingEnded(at = 5.seconds)
++        )
+…
++    private class SourceReportsSpy(val delegate: ReceivedMessageSpy<out Event>, private val scheduler: TestCoroutineScheduler) : ReceivedMessage<Event> by delegate {
+…
++        override fun processingFailed(failure: Throwable, attempt: Int, retryingIn: Duration) {
++            recorded += SourceReport.ProcessingFailed(attempt = attempt, retryingIn = retryingIn, at = scheduler.currentTime.milliseconds)
++            delegate.processingFailed(failure, attempt, retryingIn)
++        }
++        override fun processingEnded() {
++            recorded += SourceReport.ProcessingEnded(at = scheduler.currentTime.milliseconds)
++            delegate.processingEnded()
++        }
+```
+
+The four cases asserted only that nothing halted, reached the handler or was acknowledged, so a processor that
+stalled after one attempt would have passed (backlog-weak-tests.md, entry 1). They now record what the message’s
+source hears, on the test’s virtual clock: one report per attempt, its number and its doubling delay, then the end
+of retrying when the processor stops. A source such as a Pulsar consumer shows these in its health detail. The
+window shrank from 10 minutes to 5 seconds, so the list of reports is short and exact. `45069d9` also added a case in
+which an unknown version is processed once the handler is upgraded to handle it; `0b32739` removed it in review,
+since no production handler gains a type while its processor runs.
+
 <a id="t17"></a>
 ### 17. A writer schema that can’t be fetched retries instead of halting
 
-swissknife main `ee9bcd0f`, `PulsarSchemaFetchRetryTests.kt` (test, new in `3daf5d44`):
+swissknife main `4c6a13bb`, `PulsarSchemaFetchRetryTests.kt` (test, new in `3daf5d44`):
 
 ```diff
 +        pause()
@@ -667,7 +789,7 @@ detail, and hands the message over once the broker is back.
 <a id="t18"></a>
 ### 18. Order holds when a segment changes owner
 
-swissknife main `ee9bcd0f`, `PulsarStreamConsumerTests.kt` (test, new):
+swissknife main `4c6a13bb`, `PulsarStreamConsumerTests.kt` (test, new):
 
 ```diff
 +        val acknowledgingUpTo = AtomicInteger(20)
@@ -710,7 +832,7 @@ element-service-example `de36fb7`, `Service.kt` (main code) and `InProcessServic
 +            assertThat(attempt).isFailure().messageContains("compliance-plan-events")
 ```
 
-swissknife main `ee9bcd0f`, `ConsumerHealthTests.kt` (test, new in `3daf5d44`):
+swissknife main `4c6a13bb`, `ConsumerHealthTests.kt` (test, new in `3daf5d44`):
 
 ```diff
 +        val health = ConsumerHealth(consumerName = CONSUMER, handOverLimit = 2.minutes, topics = emptySet(), timeSource = time)
@@ -831,7 +953,7 @@ design asked for this.
 <a id="t23"></a>
 ### 23. A cancelled caller stops the running statement
 
-swissknife main `ee9bcd0f`, `SqlCancellationTests.kt` (test, new in `091ba21b`):
+swissknife main `4c6a13bb`, `SqlCancellationTests.kt` (test, new in `091ba21b`):
 
 ```diff
 +            val calls: List<suspend () -> Unit> = listOf(
@@ -850,7 +972,7 @@ cancels the statement on the server: a 30-second sleep ends within 2 seconds, an
 <a id="t24"></a>
 ### 24. Connection URL options are classified, and refused by name
 
-swissknife main `ee9bcd0f`, `RefusedUrlOptions.kt` (main code, new in `7f3c921c`) and `UrlOptionsTests.kt` (test, new):
+swissknife main `4c6a13bb`, `RefusedUrlOptions.kt` (main code, new in `7f3c921c`) and `UrlOptionsTests.kt` (test, new):
 
 ```diff
 +internal class RefusedUrlOptions(names: ConnectionSettingNames) {
@@ -882,7 +1004,7 @@ swissknife `81803fdc` (Liquibase, before) and `62ad62bc`, `e64d11e5` (Flyway, af
 +            placeholderReplacement(false)
 ```
 
-swissknife main `ee9bcd0f`, `PostgresFlywayMigratorTests.kt` (tests, new in `62ad62bc`):
+swissknife main `4c6a13bb`, `PostgresFlywayMigratorTests.kt` (tests, new in `62ad62bc`):
 
 ```diff
 +        val misnamed = "V1_create_greetings.sql"
@@ -1072,7 +1194,7 @@ are gone (change B).
 <a id="i1"></a>
 ### i1. Acknowledgement vectors and held skips
 
-swissknife main `ee9bcd0f`, `TopicAcknowledgementsTests.kt` (test, new):
+swissknife main `4c6a13bb`, `TopicAcknowledgementsTests.kt` (test, new):
 
 ```diff
 +        val handed = acknowledgements.consumed(segment = A, position = "A1").also(acknowledgements::handedOver)
@@ -1088,7 +1210,7 @@ never acknowledges past a message still being handled (entry 15).
 <a id="i2"></a>
 ### i2. The decode table
 
-swissknife main `ee9bcd0f`, `PulsarDecodeFailureTests.kt` (test, new):
+swissknife main `4c6a13bb`, `PulsarDecodeFailureTests.kt` (test, new):
 
 ```diff
 +        val failure = wrapped(EOFException().thrownAt("org.apache.avro.io.BinaryDecoder").apply { initCause(PulsarClientException.TimeoutException("slow")) })
@@ -1101,7 +1223,7 @@ skipped. This is the rule that keeps a transient failure from being dropped (ent
 <a id="i3"></a>
 ### i3. The assignment-aware consumer’s locking
 
-swissknife main `ee9bcd0f`, `PartitionAssignmentsTests.kt` (test, new):
+swissknife main `4c6a13bb`, `PartitionAssignmentsTests.kt` (test, new):
 
 ```diff
 +        assignments.handingOver(segment = 0, sequence = 1)
@@ -1117,7 +1239,7 @@ The hand-over is decided under the lock `stop()` takes, so no message is handed 
 <a id="i4"></a>
 ### i4. v5’s internals stay reachable
 
-swissknife main `ee9bcd0f`, `PulsarClientInternalsSpecification.kt` (test kit, new):
+swissknife main `4c6a13bb`, `PulsarClientInternalsSpecification.kt` (test kit, new):
 
 ```diff
 +    fun `the Pulsar version on the runtime classpath is the one swissknife was built against`() {
@@ -1134,7 +1256,7 @@ consumer reaches fails that build, rather than a consumer in production.
 <a id="i5"></a>
 ### i5. The failure policy’s cleanup forms
 
-swissknife main `ee9bcd0f`, `SuspendRethrowingAfterTests.kt` (new in J10) beside `RethrowingAfterTests.kt` (older):
+swissknife main `4c6a13bb`, `SuspendRethrowingAfterTests.kt` (new in J10) beside `RethrowingAfterTests.kt` (older):
 
 ```diff
 +        assertFailure { suspendRethrowingAfter(cleanUp = { throw cleanupFailure }) { throw thrown } }.isSameInstanceAs(cleanupFailure)
@@ -1173,7 +1295,7 @@ checks the rows each transaction leaves.
 <a id="i7"></a>
 ### i7. How the halt is forced
 
-swissknife main `ee9bcd0f`, `ProcessHalterTests.kt` (test):
+swissknife main `4c6a13bb`, `ProcessHalterTests.kt` (test):
 
 ```diff
 +        val halter = halter(log = RecordingHaltLog(steps), startThread = { name, _, _ -> steps.add(name) })

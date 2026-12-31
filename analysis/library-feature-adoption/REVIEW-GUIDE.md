@@ -1,7 +1,8 @@
 # Review guide: what changed since 27 December 2026, and where to look
 
-> Written 30 December 2026, 16:58 UTC, and brought up to batch K at 23:15 UTC, for the owner, from `main` of every repository in
-> /Users/msollecito/coding/workspace, the plan ([README.md](README.md)) and the change list ([CHANGES.md](CHANGES.md)).
+> Written 30 December 2026, 16:58 UTC, brought up to batch K at 23:15 UTC and to batch L on 31 December 2026,
+> 00:27 UTC, for the owner, from `main` of every repository in /Users/msollecito/coding/workspace, the plan
+> ([README.md](README.md)) and the change list ([CHANGES.md](CHANGES.md)).
 > Where the plan and the code disagree, this guide follows the code and says so. CHANGES.md has the code examples
 > (before and after); this guide doesn’t repeat them and links to its sections instead.
 > The design notes, spike and benchmark reports and upstream drafts were deleted on 30 December 2026 once finished;
@@ -16,12 +17,13 @@ CycloneDX Gradle plugin, with Bouncy Castle kept. Around them, the code moved on
 (J1–J10), and a set of security and robustness fixes landed (typed `problem+json` refusals, a halt on fatal failures
 while serving, caps on recursive readers, YAML in its own module, a JWT clock, a seven-day release age). The owner’s
 review round then landed batch K: schema validation’s nesting depth became a parameter (32 by default), and pillar’s
-consumer factories start a new subscription from the latest message again (section 17). Final versions:
-gradle-plugins 1.0.72, swissknife 1.0.113, pillar 1.0.76, acme-schema-catalogue 1.0.23 and lattice 1.0.46;
-modulith-example, element-service-example and examples build on swissknife 1.0.113 and pillar 1.0.76; lattice and
-tools stay on swissknife 1.0.105 (nothing after it touches them) and use gradle-plugins 1.0.72. Two more changes from
-the review round sit on branches and land with the next release: the User-Agent analysis gate’s removal (swissknife
-`remove-ua-gate`) and sharper processor retry tests (pillar `processor-retry-tests`).
+consumer factories start a new subscription from the latest message again (section 17). Batch L followed: the
+User-Agent analysis gate removed, with the caps kept and the analyser built at start-up again, and processor retry
+tests that assert what the message’s source is told (section 18). Final versions: gradle-plugins 1.0.72, swissknife
+1.0.114, pillar 1.0.77, acme-schema-catalogue 1.0.23 and lattice 1.0.46; modulith-example, element-service-example and
+examples build on swissknife 1.0.114 and pillar 1.0.77; lattice and tools stay on swissknife 1.0.105 (nothing after it
+touches them) and use gradle-plugins 1.0.72; facts reached `main` on gradle-plugins 1.0.72 and swissknife 1.0.112
+(Not changed on purpose, item 7).
 
 ## Review first
 
@@ -182,13 +184,21 @@ build logic that changes what the images hold, and licence policy.
     2. Why: it decodes bytes from outside the process.
 27. /Users/msollecito/coding/workspace/swissknife/modules/web/client-info/analyzer/src/main/kotlin/sollecitom/libs/swissknife/web/client/info/analyzer/YauaaClientInfoAnalyzer.kt
     1. What: User-Agents capped (256 characters, 48 punctuation, nesting 8) before Yauaa runs (K11); one beyond a
-       cap gets an unknown client. K11’s analysis gate (one analysis per two processors at once, a 5 ms wait for
-       one) is still on `main`; its removal, the owner’s decision of 30 December 2026, is on swissknife branch
-       `remove-ua-gate` and lands with the next release, after which every User-Agent within the caps is analysed
-       inline, as before K11.
-    2. Why: under concurrency and in a process’s first seconds, the gate gives some requests an unknown client where
-       before they got their client info; the owner decided to remove it (“Keep it unchecked … we can do this at
-       gateway level at some point”). A User-Agent beyond the caps will still get an unknown client.
+       cap gets an unknown client. Batch L removed K11’s analysis gate (one analysis per two processors at once, a
+       5 ms wait for one), so every User-Agent within the caps is analysed inline, as before K11 (swissknife
+       `9815f5cc`). The analyser is a `private object` again whose Yauaa analyser is built eagerly, so Yauaa’s rules
+       load on the first reference to `ClientInfoAnalyzer.instance` instead of on the first analysis (`937e3b13`,
+       1.0.114): pillar’s `GatewayInvocationContextFilter` makes it when built, while a gateway service wires its
+       filters at start, as before K11.
+    2. Why: under concurrency and in a process’s first seconds, the gate gave some requests an unknown client where
+       before they got their client info; the owner removed it (“Keep it unchecked … we can do this at gateway level
+       at some point. Remove the limit”) and decided the analyser is built at start again, so no request waits for
+       the rules (seconds and much memory) to load. A User-Agent beyond the caps still gets an unknown client. No
+       service in modulith-example, element-service-example or examples uses pillar’s gateway filter, so none loads
+       Yauaa today; the start-up build matters to a future gateway service. A fact the owner may want to know: Yauaa
+       8.4.0 runs one analysis at a time, as its matcher’s `parse` holds a lock for the whole match, so analyses
+       never ran in parallel, with or without the gate (parked in [../backlog-parked.md](../backlog-parked.md),
+       “User-Agent analyses queue behind one lock”).
 28. /Users/msollecito/coding/workspace/swissknife/modules/jwt/jose4j/processor/src/main/kotlin/sollecitom/libs/swissknife/jwt/jose4j/processor/JoseJwtProcessor.kt
     and /Users/msollecito/coding/workspace/pillar/modules/web/api/gateway/src/main/kotlin/sollecitom/libs/pillar/web/api/gateway/GatewayTokenVerifier.kt
     1. What: `readAndVerify` takes the time to judge expiry against, so the gateway verifies on its injected clock;
@@ -302,7 +312,7 @@ each and its cost.
     2. /Users/msollecito/coding/workspace/pillar/modules/web/api/gateway/src/test/kotlin/GatewayTokenVerifierTests.kt:
        `a cached signature does not authorise another domain audience or signing key`.
     3. Before: jose4j read the system clock. Now: the time the caller passes.
-11. **User-Agent and request-nesting caps.** New. [Diffs](REVIEW-GUIDE-TEST-DIFFS.md#t11).
+11. **User-Agent and request-nesting caps.** New, then changed by batch L. [Diffs](REVIEW-GUIDE-TEST-DIFFS.md#t11).
     1. /Users/msollecito/coding/workspace/swissknife/modules/web/client-info/analyzer/src/test/kotlin/sollecitom/libs/swissknife/web/client/info/analyzer/NestedUserAgentTests.kt:
        `a user agent longer than the cap isn't analysed, so its client is unknown`.
     2. /Users/msollecito/coding/workspace/swissknife/modules/json/utils/src/test/kotlin/sollecitom/libs/swissknife/json/utils/JsonSchemaNestingTests.kt:
@@ -312,10 +322,11 @@ each and its cost.
     3. Before: every User-Agent was analysed and JSON of any depth validated. Now: over-long or deeply nested
        User-Agents get an unknown client, and JSON deeper than validation’s depth (32 unless the caller sets
        another, entry 12) is refused before validation.
-    4. The concurrency gate’s tests
-       (/Users/msollecito/coding/workspace/swissknife/modules/web/client-info/analyzer/src/test/kotlin/sollecitom/libs/swissknife/web/client/info/analyzer/ConcurrentAnalysesTests.kt):
-       moot, since the gate is being removed (swissknife branch `remove-ua-gate`, which rewrites them and lands with
-       the next release; backlog-weak-tests.md, entry 20).
+    4. The concurrency gate’s tests went with the gate in batch L (backlog-weak-tests.md, entry 20, is moot):
+       /Users/msollecito/coding/workspace/swissknife/modules/web/client-info/analyzer/src/test/kotlin/sollecitom/libs/swissknife/web/client/info/analyzer/ConcurrentAnalysesTests.kt
+       now holds one test, `analysing distinct real user agents all at once`, which releases 50 distinct real
+       User-Agents together and checks each gets its client. Yauaa runs the analyses one at a time (Review first,
+       item 27), so it shows concurrent callers each get their client, not analyses running in parallel.
 12. **Validation’s nesting depth is the caller’s to set, 32 by default.** New (batch K).
     [Diffs](REVIEW-GUIDE-TEST-DIFFS.md#t12).
     1. JsonSchemaNestingTests.kt (path in item 11): `validating an object nested as deeply as a raised depth allows`,
@@ -351,15 +362,19 @@ each and its cost.
        `a message not acknowledged before a corrupt one is redelivered after a restart`.
     2. Before: the processor halted and the service crash-looped. Now: skipped, acknowledged and logged.
     3. Weak: backlog-weak-tests.md, entry 10.
-16. **An unknown or unsupported type retries in place; a fatal failure halts.** Changed and new.
-    [Diffs](REVIEW-GUIDE-TEST-DIFFS.md#t16).
+16. **An unknown or unsupported type retries in place; a fatal failure halts.** Changed and new, then changed by
+    batch L. [Diffs](REVIEW-GUIDE-TEST-DIFFS.md#t16).
     1. /Users/msollecito/coding/workspace/pillar/modules/messaging/implementation/src/test/kotlin/sollecitom/libs/pillar/messaging/implementation/event/processing/MessagingEventProcessorTests.kt:
        the four “… is retried in place without halting or acknowledging it” cases (each was “… halts the processor …”),
        `a message of a handled type whose value can't be read yet is retried in place until it can`, and
        `a fatal failure out of a handler halts the processor with it instead of retrying`.
     2. Before: a missing or unsupported type halted, and a fatal handler failure retried for ever. Now: the reverse.
-    3. Weak: backlog-weak-tests.md, entry 1 (in progress: pillar branch `processor-retry-tests` asserts the source’s
-       reports and lands with the next release) and entry 15.
+    3. Batch L (pillar 1.0.77) made the four cases assert what the message’s source is told: a `ProcessingFailed`
+       report per attempt with its number, its delay (1, 2 and 4 seconds) and when it came, then `ProcessingEnded`
+       when the processor stops, over 5 seconds of virtual time instead of 10 minutes.
+    4. Weak: backlog-weak-tests.md, entry 1, done in batch L: the retries are now counted, with their delays; a case
+       showing an unknown version processed once the handler handles it was written and then dropped in review, as
+       no production handler gains a type while its processor runs. Entry 15 stands.
 17. **A writer schema that can’t be fetched retries instead of halting.** New. [Diffs](REVIEW-GUIDE-TEST-DIFFS.md#t17).
     1. /Users/msollecito/coding/workspace/swissknife/modules/pulsar/messaging/adapter/src/test/kotlin/sollecitom/libs/swissknife/pulsar/messaging/adapter/PulsarSchemaFetchRetryTests.kt:
        `a message whose writer schema couldn't be fetched decodes once the broker is back`.
@@ -603,7 +618,7 @@ Commits are short hashes per repository, the main ones first; “and fixes” me
    1. swissknife: `bde2150f`, `6beb7b39`, `a005b348`, `67d4aae6`, `1126be67`; git-version `f2a95aef`.
    2. pillar: `f2dd807`, `ca7f945`, `4a6b353`. gradle-plugins: `c488ade`, `69252e7`.
    3. element-service-example `a850a87`, modulith-example `f08b39e`; git-version also dropped in lattice `ed53f91`,
-      tools `a4996c2`, acme-schema-catalogue `dcdbc2b`, examples `3cba19a`.
+      tools `a4996c2`, acme-schema-catalogue `dcdbc2b`, examples `3cba19a`, facts `d9ceea9`.
 
 ### 5. CycloneDX instead of the SBOM script (G1)
 
@@ -706,14 +721,13 @@ Commits are short hashes per repository, the main ones first; “and fixes” me
    3. K6: a fatal failure while serving halts the process through its one halter; JSON Schema validation refuses
       nesting deeper than 32 (a parameter with that default since batch K, section 17), JWT claims deeper than 512.
    4. K11: schemas checked free of `$ref` cycles and within validation’s depth; a pattern may use one variable-width
-      quantifier; User-Agent analysis capped and gated (the gate’s removal, the owner’s decision of 30 December 2026,
-      is on swissknife branch `remove-ua-gate` and lands with the next release).
+      quantifier; User-Agent analysis capped and gated (batch L removed the gate on the owner’s decision, section 18).
 2. **Why:** K6 halts on a `StackOverflowError`, so every recursive reader of request input had to be bounded first;
    K-b is api-and-sdk-design rule 14. Designs: [../backlog-k-design.md](https://github.com/sollecitom/workspace/blob/5387af2/analysis/backlog-k-design.md),
    [../k6-fatal-errors-in-requests-design.md](https://github.com/sollecitom/workspace/blob/5387af2/analysis/k6-fatal-errors-in-requests-design.md); CHANGES.md sections 12 to 14.
 3. **Changed:** every client sees a new error body format; a content type no lens accepts gets 415 with a body (it got
-   an empty one); a User-Agent beyond K11’s caps gets an unknown client, and until the gate’s removal lands, so
-   does one that finds no analysis free within 5 ms (Review first, item 27).
+   an empty one); a User-Agent beyond K11’s caps gets an unknown client (Review first, item 27); from K11 to
+   batch L, so did one that found no analysis free within 5 ms.
 4. **Commits:**
    1. swissknife: K-b `14a5980a`, `c2e0f00c`, `94a47fe8`; K5 `6f58ed0c`, `05681c95`, `cd299304`, `f9f28a03`,
       `7e095f74`; K6 `6cd331e8`, `9032c427`, `02bf88a1`, `b153c45f`, `1693ae67`, `fa5477f5`; K11 `cafb6800`,
@@ -767,7 +781,8 @@ Commits are short hashes per repository, the main ones first; “and fixes” me
 2. **Why:** updates adopted a release the moment it appeared (alternatives.md, supply-chain gap).
 3. **Commits:** gradle-plugins `2dde354`, `a55b32b`, `4261b95`, `febc00c`, `7f4847a`, `cb8a417`; swissknife
    `8a191f98`, `c23128cf`, `1c4da619`, `1c413ed8`; workspace `d16b833`, `9a8e42e`, `888c6e6`, `724e954`,
-   `28553ac`; element and modulith record their base-image digests (`bbb9f79`, `1be673b`).
+   `28553ac`; element and modulith record their base-image digests (`bbb9f79`, `1be673b`); facts’ own
+   `scripts/update-gradle.sh` holds a Gradle release for seven days too (`258de69`, `2b0c07d`).
 
 ### 15. Decision records and workspace rules
 
@@ -814,14 +829,41 @@ The window the owner asked about opens with a separate pass, from modulith-examp
    use; consumers still call `requiredMessageSizeLimit()`. The services still pass swissknife’s
    `defaultConsumerCustomization()` themselves, so their consumers start from the earliest message; whether they
    should take pillar’s latest start is open with the owner.
-4. **Pending, on branches:** swissknife `remove-ua-gate` (the User-Agent analysis gate removed, the caps kept) and
-   pillar `processor-retry-tests` (the processor’s retry tests assert what the message’s source is told); both land
-   with the next release.
+4. **Landed after it:** the round’s two changes left on branches, the User-Agent analysis gate’s removal and the
+   processor’s retry tests, landed as batch L (section 18).
 5. **Commits:**
    1. swissknife: `5b9b697e`, `4569a036` (a test comment), 1.0.113 `e31d29f6`.
    2. pillar: `7f200cb` (latest start), `5092f4b` (onto swissknife 1.0.113’s depth), 1.0.76 `1cbb24d`.
    3. modulith-example `106deb0`, element-service-example `e3c3012`, examples `f524f05` (onto swissknife 1.0.113 and
       pillar 1.0.76).
+
+### 18. The owner’s review round: batch L (31 December 2026)
+
+1. **What:**
+   1. The User-Agent analysis gate removed: every User-Agent within the caps is analysed inline, with no permits, no
+      wait and no count or log of skipped analyses; the length, punctuation and nesting caps stay, checked before
+      Yauaa runs (Review first, item 27).
+   2. The analyser built at start again: `YauaaClientInfoAnalyzer` is back to a `private object` whose Yauaa analyser
+      is built eagerly, so Yauaa’s rules load on the first reference to `ClientInfoAnalyzer.instance` (pillar’s
+      `GatewayInvocationContextFilter`, built while a gateway service wires its filters at start), as before K11.
+   3. The processor’s four “retried in place” tests assert the source’s reports: `ProcessingFailed` with the attempt,
+      the delay and when it came, then `ProcessingEnded`, recorded by a `SourceReportsSpy` over a 5-second window
+      (Tests to review, entry 16).
+2. **Why:** the owner removed the gate (“Keep it unchecked … we can do this at gateway level at some point. Remove the
+   limit”) and decided the analyser is built at start, as before K11; the retry tests are backlog-weak-tests.md’s
+   entry 1, which the owner approved.
+3. **Worth knowing:**
+   1. No service in modulith-example, element-service-example or examples uses pillar’s gateway filter, so none loads
+      Yauaa today; the start-up build matters to a future gateway service.
+   2. Yauaa 8.4.0 serialises analyses (its matcher’s `parse` holds a lock for the whole match), so analyses never ran
+      in parallel, with or without the gate; [../backlog-parked.md](../backlog-parked.md) has it as a parked item.
+   3. A test showing an unknown version processed once the handler handles it was written (`45069d9`) and dropped in
+      review (`0b32739`): no production handler gains a type while its processor runs.
+4. **Commits:**
+   1. swissknife: `9815f5cc` (gate removed), `937e3b13` (analyser built at start), 1.0.114 `6036f693`.
+   2. pillar: `45069d9`, `0b32739` (retry tests), 1.0.77 `6641cbf` (swissknife 1.0.114).
+   3. modulith-example `2ac43ab`, element-service-example `54ede89`, examples `a8ecf8e` (onto swissknife 1.0.114 and
+      pillar 1.0.77).
 
 ### Version list (the “Record the … publication” commits)
 
@@ -831,9 +873,11 @@ The window the owner asked about opens with a separate pass, from modulith-examp
 2. swissknife: 1.0.99 (Flyway), 1.0.100 (A), 1.0.101 (Jackson CVEs, N), 1.0.102 (G2), 1.0.103 (log escaping),
    1.0.104 (Swagger 2 out), 1.0.105 (JDBC, J1–J4, J8, Pulsar steps 1–4, K2–K4), 1.0.106 (K-b, refused dispatch),
    1.0.107 (K5), 1.0.108 (K6, K9), 1.0.109 (K11), 1.0.110 (Pulsar v5), 1.0.111 (follow-ups), 1.0.112 (J10),
-   1.0.113 (batch K: validation depth as a parameter).
+   1.0.113 (batch K: validation depth as a parameter), 1.0.114 (batch L: the User-Agent gate removed, the analyser
+   built at start).
 3. pillar: 1.0.68 (C), 1.0.69 (G2), 1.0.70 (K3, J6, J8, Pulsar step 1), 1.0.71 (K-b), 1.0.72 (K6), 1.0.73 (K11),
-   1.0.74 (Pulsar v5), 1.0.75 (J5, J10), 1.0.76 (batch K: consumers start from the latest message).
+   1.0.74 (Pulsar v5), 1.0.75 (J5, J10), 1.0.76 (batch K: consumers start from the latest message), 1.0.77 (batch L:
+   swissknife 1.0.114, the processor’s retry tests).
 4. acme-schema-catalogue 1.0.22 and 1.0.23 (K-b); lattice 1.0.46.
 
 ## Not changed on purpose
@@ -845,13 +889,15 @@ The window the owner asked about opens with a separate pass, from modulith-examp
    [../api-records-design.md](https://github.com/sollecitom/workspace/blob/5387af2/analysis/api-records-design.md).
 3. K5’s data-class sweep: dropped (the data-class rule belongs to another project); plan kept in
    [../k5-data-class-sweep-plan.md](https://github.com/sollecitom/workspace/blob/5387af2/analysis/k5-data-class-sweep-plan.md).
-4. K13 and K14 (warming the User-Agent analyser, a pool for analyses): dropped; K11’s gate is being removed on
-   the owner’s decision of 30 December 2026 (swissknife branch `remove-ua-gate`, lands with the next release); the
+4. K13 and K14 (warming the User-Agent analyser, a pool for analyses): dropped; batch L removed K11’s gate on the
+   owner’s decision and builds the analyser at start again, without K13’s preheat or readiness wait (section 18); the
    K13 design is on workspace branch `k13-design`.
 5. OpenTelemetry: kept as it is (owner, 28 December 2026).
 6. Gradle 10: not adopted (change E).
-7. facts: G1 stays on its branch `library-adoption-g1`; facts is unwired from the workspace flows and its `main` has
-   no commit in this window. Batch K moved that branch onto gradle-plugins 1.0.72 and swissknife 1.0.112
-   (`7b3fb5a`) so it builds, but it hasn’t reached `main`.
+7. facts: unwired from the workspace flows, it takes no release after gradle-plugins 1.0.72 and swissknife 1.0.112.
+   Its `main` (`55c8f19`) now holds the owner’s edits (Gradle 9.9.3, named context parameters in the exercise’s
+   test, `84c8db3`), committed as they were, with the G1 branch `library-adoption-g1` on top (`d9ceea9` to
+   `55c8f19`, the last moving it onto gradle-plugins 1.0.72 and swissknife 1.0.112); the plan records its 15 tests
+   green.
 8. The stub NATS adapter is still in the modulith image (`jnats` and swissknife’s `nats-client`), though row G lists
    keeping it out; no commit in the history addresses it.
