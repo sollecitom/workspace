@@ -188,7 +188,7 @@ write_jdk_candidate_daemon_file() {
         echo "updateDaemonJvm in $repo didn't write JDK $candidate to $daemon_jvm_properties_path" >&2
         return 1
     fi
-    cp "$daemon_file" "$jdk_candidate_daemon_file"
+    cp "$daemon_file" "$jdk_candidate_daemon_file" || return 1
     restore_jdk_move_entry "$(jdk_move_entry "$repo" "$daemon_jvm_properties_path")" >/dev/null
     rm -f "$(jdk_move_entry "$repo" "$daemon_jvm_properties_path")"
 }
