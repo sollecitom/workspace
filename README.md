@@ -69,6 +69,8 @@ The maintenance pass. Everything `build-workspace` does, plus:
 
 The update summary groups each project’s own version and its `sollecitom-*` or `sollecitom.*` dependencies under **Internal projects**. **Other updates** includes third-party dependencies, Gradle, container images and scan notes. **Held back** lists every release the minimum release age kept out, each with when it becomes adoptable; every update step reports one in a line starting with “Holding back”. Each section preserves workspace order and lists only the repositories with matching entries. Repositories without changes appear once under **Unchanged**.
 
+Every flow that builds or updates ends with a **Warnings** summary: the warnings the run's Gradle invocations reported in their problems reports, each once, grouped by kind (**Kotlin**, **Java**, **Gradle deprecations**, **Other**) with a total per kind. Compiler warnings are listed per repository with their file and line (the first 20 per repository, the rest counted by diagnostic); a deprecation or other build warning appears once, with the repositories and tasks that reported it. Up-to-date tasks report nothing, so it shows only what the run executed; `--no-cache` shows them all. The license audit's own tool build and the summary steps are not counted.
+
 ### Forcing A Clean Rebuild
 
 All three accept `--no-cache`, which swaps the normal `build` for a `rebuild`

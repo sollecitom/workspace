@@ -8,6 +8,8 @@ summary_file=""
 pipeline_update_summary_file=""
 pipeline_internal_update_summary_file=""
 pipeline_build_summary_file=""
+# Where the Gradle problems reports written during this run are kept, for the warnings summary (see build-warnings.sh).
+pipeline_problems_reports_dir=""
 module_tests_run_now=""
 workspace_events_file=""
 last_recipe_log_file=""
@@ -36,6 +38,9 @@ readonly release_age_overrides_file="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." &&
 cleanup() {
     cd "$start_dir"
     rm -f "$summary_file" "$pipeline_update_summary_file" "$pipeline_internal_update_summary_file" "$pipeline_build_summary_file" "${pipeline_build_summary_file:+$pipeline_build_summary_file.totals}"
+    if [ -n "$pipeline_problems_reports_dir" ]; then
+        rm -rf "$pipeline_problems_reports_dir"
+    fi
     if [ -n "$workspace_events_file" ]; then
         rm -f "$workspace_events_file"
     fi
@@ -203,13 +208,16 @@ run_just_recipe_with_gradle_lock_retry() {
     last_recipe_log_file="$log_file"
     printf -v shell_command 'cd %q && just --justfile ./justfile %q' "$(pwd)" "$recipe"
 
+    build_warnings start
     run_command_with_live_logging "$shell_command" "$log_file" && exit_code=0 || exit_code=$?
+    build_warnings keep
 
     if [ "$exit_code" -ne 0 ] && grep -q 'Timeout waiting to lock journal cache' "$log_file"; then
         echo "Gradle cache lock detected while running '$recipe'; waiting five seconds and retrying once..."
         sleep 5
         : > "$log_file"
         run_command_with_live_logging "$shell_command" "$log_file" && exit_code=0 || exit_code=$?
+        build_warnings keep
     fi
 
     return "$exit_code"
@@ -718,6 +726,21 @@ print_build_summary() {
     print_summary_box "BUILD SUMMARY" "No builds ran."
 }
 
+# Starts or keeps the current repo's Gradle problems report for the warnings summary; does nothing when the run has none.
+build_warnings() {
+    WORKSPACE_PROBLEMS_REPORTS_DIR="$pipeline_problems_reports_dir" bash "$start_dir/scripts/build-warnings.sh" "$1" || true
+}
+
+print_warning_lines() {
+    sed -e 's/^/║ /' -e 's/ $//'
+}
+
+print_warnings_summary() {
+    summary_file="$pipeline_problems_reports_dir/summary.txt"
+    build_warnings summary > "$summary_file"
+    print_summary_box "WARNINGS" "No warnings from the tasks this run executed (up-to-date tasks report none)." print_warning_lines
+}
+
 commit_wip_if_needed() {
     local module="${1:-this repo}"
 
@@ -1196,6 +1219,12 @@ run_execute_pipeline() {
     if pipeline_includes_step build "${steps[@]}" || pipeline_includes_step rebuild "${steps[@]}"; then
         pipeline_build_summary_file="$(mktemp "${TMPDIR:-/tmp}/workspace-build-summary.XXXXXX")"
     fi
+    pipeline_problems_reports_dir=""
+    if [ -n "$pipeline_update_summary_file$pipeline_internal_update_summary_file$pipeline_build_summary_file" ]; then
+        pipeline_problems_reports_dir="$(mktemp -d "${TMPDIR:-/tmp}/workspace-problems-reports.XXXXXX")"
+        # The recipes' own scripts keep the report of each Gradle invocation but their last (build-warnings.sh keep).
+        export WORKSPACE_PROBLEMS_REPORTS_DIR="$pipeline_problems_reports_dir"
+    fi
 
     modules_started_at="$SECONDS"
     for module in $modules; do
@@ -1217,6 +1246,9 @@ run_execute_pipeline() {
     fi
     if [ -n "$pipeline_build_summary_file" ]; then
         print_build_summary $((modules_started_at - pipeline_started_at)) $((SECONDS - pipeline_started_at))
+    fi
+    if [ -n "$pipeline_problems_reports_dir" ]; then
+        print_warnings_summary
     fi
 
     summary_file="$original_summary_file"

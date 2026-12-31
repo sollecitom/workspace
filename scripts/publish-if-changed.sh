@@ -85,6 +85,8 @@ cleanup() {
 }
 trap cleanup EXIT
 
+# Gradle overwrites writePublicationState's problems report; keep it for the workspace pipeline's warnings summary.
+bash "$(dirname "$0")/build-warnings.sh" keep
 ./gradlew publishToMavenLocal
 
 write_tracked_state
