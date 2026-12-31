@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Checks that the workspace requirements install, and verify, the listed repos' JDK version: from Adoptium, verified by signature against the pinned key, through
-# stub Homebrew, curl and gpg, with real tarballs.
+# Checks that the workspace requirements install, and verify, the listed repos' JDK version: from Adoptium, verified by signature against the pinned key (and
+# by SHA-256 where one is pinned), through stub Homebrew, curl and gpg, with real tarballs. test-jdk-signatures.sh checks the signatures with real gpg.
 set -uo pipefail
 
 scripts="$(cd "$(dirname "$0")" && pwd)"
@@ -10,6 +10,8 @@ failures=0
 day=$(( 24 * 60 * 60 ))
 now=$(date -u +%s)
 key="0123456789ABCDEF0123456789ABCDEF01234567"
+other_key="FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF"
+case "$(uname -m)" in arm64|aarch64) architecture=aarch64 os_arch=aarch64 ;; *) architecture=x64 os_arch=x86_64 ;; esac
 
 fail() { echo "FAILED: $1" >&2; failures=$(( failures + 1 )); }
 
@@ -28,11 +30,13 @@ fresh() {
         printf 'toolchainVendor=%s\ntoolchainVersion=%s\n' "$vendor" "$version" > "$sandbox/workspace/$repo/gradle/gradle-daemon-jvm.properties"
         [ "$repo" = facts ] || modules="$modules $repo"
     done
-    printf 'KEY %s\n' "$served_key" > "$sandbox/served/key.asc"
-    : > "$sandbox/routes" && : > "$sandbox/brew.calls" && : > "$sandbox/curl.calls"
+    serve_key "$served_key"
+    : > "$sandbox/routes" && : > "$sandbox/brew.calls" && : > "$sandbox/curl.calls" && : > "$sandbox/builds"
     route '*keyserver.ubuntu.com*'"$key"'*' "$sandbox/served/key.asc"
     stubs
 }
+
+serve_key() { printf 'KEY %s\n' "$1" > "$sandbox/served/key.asc"; }
 
 # Serves a file for every URL matching a glob.
 route() { printf '%s\t%s\n' "$1" "$2" >> "$sandbox/routes"; }
@@ -47,15 +51,15 @@ case "\$*" in
     "info "*) echo '{"formulae":[{"versions":{"stable":"1"}}]}' ;;
 esac
 SHIM
-    # curl: the routed file for the URL, written where -o says or to stdout; an unrouted URL fails as a 404 would.
+    # curl: the routed file for the URL, written where -o says or to stdout; an unrouted URL fails as a 404 would. Each call is logged whole.
     cat > "$sandbox/shims/curl" <<SHIM
 #!/usr/bin/env bash
+echo "\$*" >> "$sandbox/curl.calls"
 out="" url=""
 while [ "\$#" -gt 0 ]; do
-    case "\$1" in -o) out="\$2"; shift ;; --proto) shift ;; -*) ;; *) url="\$1" ;; esac
+    case "\$1" in -o) out="\$2"; shift ;; --proto|--proto-redir) shift ;; -*) ;; *) url="\$1" ;; esac
     shift
 done
-echo "\$url" >> "$sandbox/curl.calls"
 while IFS=\$'\t' read -r pattern file; do
     case "\$url" in \$pattern) if [ -n "\$out" ]; then cp "\$file" "\$out"; else cat "\$file"; fi; exit 0 ;; esac
 done < "$sandbox/routes"
@@ -82,45 +86,64 @@ SHIM
     chmod +x "$sandbox/shims/"*
 }
 
-# A JDK build Adoptium lists for a major, published this many days ago, with a signature by the given key and a tarball made by the given function.
+# The asset name and GitHub tag of a release.
+asset_of() { local version="${1#jdk-}"; printf 'OpenJDK%sU-jdk_%s_mac_hotspot_%s.tar.gz\n' "$(major_of "$1")" "$architecture" "${version//+/_}"; }
+tag_of() { printf '%s\n' "${1//+/%2B}"; }
+major_of() { printf '%s' "$1" | sed -E 's/^jdk-([0-9]+).*/\1/'; }
+
+# A JDK build Adoptium lists for a major, published this many days ago, with a signature by the given key, a tarball made by the given function, and an
+# archive GitHub says was uploaded this many days ago (by default, when Adoptium published it).
 build() {
     local release="$1"
     local age_days="$2"
     local signer="$3"
     local tarball_maker="${4:-jdk_tarball}"
-    local major file
+    local upload_age_days="${5:-$2}"
+    local major file tag
 
-    major=$(printf '%s' "$release" | sed -E 's/^jdk-([0-9]+).*/\1/')
-    file="OpenJDK${major}U-jdk_${release#jdk-}.tar.gz"
+    major=$(major_of "$release")
+    file=$(asset_of "$release")
+    tag=$(tag_of "$release")
     "$tarball_maker" "$release" "$sandbox/served/$file"
     printf 'signed by %s\n' "$signer" > "$sandbox/served/$file.sig"
-    route "*/temurin$major-binaries/releases/download/*/$file" "$sandbox/served/$file"
-    route "*/temurin$major-binaries/releases/download/*/$file.sig" "$sandbox/served/$file.sig"
+    jq -n --arg name "$file" --argjson uploaded "$(( now - upload_age_days * day ))" '{assets: [{name: $name, updated_at: ($uploaded | todate)}]}' > "$sandbox/served/$file.release.json"
+    route "*/temurin$major-binaries/releases/download/$tag/$file" "$sandbox/served/$file"
+    route "*/temurin$major-binaries/releases/download/$tag/$file.sig" "$sandbox/served/$file.sig"
+    route "*api.github.com/repos/adoptium/temurin$major-binaries/releases/tags/$tag" "$sandbox/served/$file.release.json"
     printf '%s %s %s\n' "$major" "$release" "$(( now - age_days * day ))" >> "$sandbox/builds"
 }
 
-# Adoptium's assets endpoint for each major, newest first, from the builds declared.
+# Adoptium's assets endpoint for each major, newest first, from the builds declared, with the links each release gives, or the given link for every build.
 publish_builds() {
+    local link_override="${1:-}"
     local major
 
     for major in $(awk '{ print $1 }' "$sandbox/builds" | sort -u); do
         awk -v major="$major" '$1 == major' "$sandbox/builds" | sort -k3 -nr | while read -r _ release published; do
-            jq -n --arg release "$release" --argjson published "$published" --arg major "$major" \
-                '{release_name: $release, binaries: [{updated_at: ($published | todate), package: {link: ("https://github.com/adoptium/temurin\($major)-binaries/releases/download/x/OpenJDK\($major)U-jdk_\($release | ltrimstr("jdk-")).tar.gz"), signature_link: ("https://github.com/adoptium/temurin\($major)-binaries/releases/download/x/OpenJDK\($major)U-jdk_\($release | ltrimstr("jdk-")).tar.gz.sig")}}]}'
+            link="${link_override:-https://github.com/adoptium/temurin$major-binaries/releases/download/$(tag_of "$release")/$(asset_of "$release")}"
+            jq -n --arg release "$release" --argjson published "$published" --arg link "$link" \
+                '{release_name: $release, binaries: [{updated_at: ($published | todate), package: {link: $link, signature_link: ($link + ".sig")}}]}'
         done | jq -s . > "$sandbox/served/builds-$major.json"
         route "*/assets/feature_releases/$major/ga*" "$sandbox/served/builds-$major.json"
     done
 }
 
+# A JDK tarball for a release, whose release file names the given version (by default, the release's).
 jdk_tarball() {
     local release="$1"
     local tarball="$2"
+    local named="${3:-$1}"
     local folder="$sandbox/tarball-source"
+    local version="${named#jdk-}"
 
     rm -rf "$folder" && mkdir -p "$folder/$release/Contents/Home/bin"
     printf '#!/bin/sh\necho %s\n' "$release" > "$folder/$release/Contents/Home/bin/java" && chmod +x "$folder/$release/Contents/Home/bin/java"
+    printf 'IMPLEMENTOR="Eclipse Adoptium"\nIMPLEMENTOR_VERSION="Temurin-%s"\nJAVA_VERSION="%s"\nOS_ARCH="%s"\n' "$version" "${version%%+*}" "$os_arch" > "$folder/$release/Contents/Home/release"
     tar -czf "$tarball" -C "$folder" "$release"
 }
+
+# A tarball whose release file names another build than the one it's listed as.
+mislabelled_tarball() { jdk_tarball "$1" "$2" jdk-27.0.9+9; }
 
 # A tarball whose entries reach outside its folder.
 escaping_tarball() {
@@ -140,62 +163,141 @@ run() {
 }
 
 installed() { [ -x "$sandbox/home/Library/Java/JavaVirtualMachines/temurin-$1.jdk/Contents/Home/bin/java" ]; }
+marker() { printf '%s\n' "$sandbox/workspace/.workspace-run-state/jdk-installs/$1.marker"; }
 
 # Installing installs the listed repos' JDK version from Adoptium, verified against the pinned key, and checking then passes.
-fresh "$key" "one|ADOPTIUM|27" "two|ADOPTIUM|27"; : > "$sandbox/builds"
+fresh "$key" "one|ADOPTIUM|27" "two|ADOPTIUM|27"
 build jdk-27.0.1+1 30 "$key"; publish_builds
 run install
 [ "$exit_code" -eq 0 ] || fail "installing: $output"
 installed 27.0.1+1 || fail "the JDK version is installed: $output"
-grep -q "signing-key=$key" "$sandbox/workspace/.workspace-run-state/jdk-installs/jdk-27.0.1+1.marker" || fail "the install's marker names the key that verified it"
+grep -q "signing-key=$key" "$(marker jdk-27.0.1+1)" || fail "the install's marker names the key that verified it"
 grep -Eqx '(install|upgrade) gnupg' "$sandbox/brew.calls" || fail "gnupg joins the workspace's formulae: $(cat "$sandbox/brew.calls")"
 if grep -q 'temurin@' "$sandbox/brew.calls"; then fail "no temurin@<major> cask is installed: $(cat "$sandbox/brew.calls")"; fi
 run check
 [ "$exit_code" -eq 0 ] || fail "an installed JDK version passes the check: $output"
+
+# Every request stays on HTTPS, redirects included.
+if grep -v -e "--proto =https --proto-redir =https" "$sandbox/curl.calls" | grep -q .; then fail "every request stays on HTTPS: $(cat "$sandbox/curl.calls")"; fi
 
 # Installing again downloads nothing.
 : > "$sandbox/curl.calls"
 run install
 if grep -q 'tar.gz' "$sandbox/curl.calls"; then fail "an installed build isn't downloaded again"; fi
 
-# A bad signature installs nothing, naming the file.
-fresh "$key" "one|ADOPTIUM|27"; : > "$sandbox/builds"
-build jdk-27.0.1+1 30 "FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF"; publish_builds
+# A marker naming another signing key doesn't count as an install.
+sed -i '' "s/^signing-key=.*/signing-key=$other_key/" "$(marker jdk-27.0.1+1)"
+run check
+[ "$exit_code" -ne 0 ] || fail "a marker naming another key doesn't count"
+
+# Installing a newer build fetches the key again, and refuses a key server now serving another key, as failed verification.
+fresh "$key" "one|ADOPTIUM|27"
+build jdk-27.0.1+1 30 "$key"; publish_builds
 run install
-[ "$exit_code" -ne 0 ] || fail "a bad signature fails the install"
-case "$output" in *"OpenJDK27U-jdk_27.0.1+1.tar.gz doesn't verify against the pinned JDK signing key"*) ;; *) fail "a bad signature names the file: $output" ;; esac
+build jdk-27.0.2+3 20 "$key"; publish_builds
+serve_key "$other_key"
+run install-jdk 27
+[ "$exit_code" -eq 3 ] && ! installed 27.0.2+3 || fail "a newer install refetches the key and refuses another one: $exit_code $output"
+
+# A bad signature installs nothing, naming the file, as failed verification.
+fresh "$key" "one|ADOPTIUM|27"
+build jdk-27.0.1+1 30 "$other_key"; publish_builds
+run install-jdk 27
+[ "$exit_code" -eq 3 ] || fail "a bad signature fails verification: $exit_code"
+case "$output" in *"$(asset_of jdk-27.0.1+1) doesn't verify against the pinned JDK signing key"*) ;; *) fail "a bad signature names the file: $output" ;; esac
 if installed 27.0.1+1; then fail "a bad signature installs nothing"; fi
 
 # A key server serving another key installs nothing.
-fresh "FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF" "one|ADOPTIUM|27"; : > "$sandbox/builds"
+fresh "$other_key" "one|ADOPTIUM|27"
 build jdk-27.0.1+1 30 "$key"; publish_builds
 run install
 [ "$exit_code" -ne 0 ] && ! installed 27.0.1+1 || fail "a key other than the pinned one installs nothing: $output"
 
-# A build younger than the minimum release age is held back, and the previous patch is installed.
-fresh "$key" "one|ADOPTIUM|27"; : > "$sandbox/builds"
-build jdk-27.0.1+1 30 "$key"; build jdk-27.0.2+3 2 "$key"; publish_builds
+# An archive must match the SHA-256 pinned for it, when one is.
+fresh "$key" "one|ADOPTIUM|27"
+build jdk-27.0.1+1 30 "$key"; publish_builds
+printf '%s %s\n' "$(asset_of jdk-27.0.1+1)" "$(printf '0%.0s' {1..64})" > "$sandbox/workspace/policy/jdk-build-checksums.txt"
+run install-jdk 27
+[ "$exit_code" -eq 3 ] && ! installed 27.0.1+1 || fail "an archive not matching its pinned SHA-256 fails verification: $exit_code $output"
+case "$output" in *"doesn't match the SHA-256 pinned for it"*) ;; *) fail "a pinned SHA-256 mismatch is named: $output" ;; esac
+printf '%s %s\n' "$(asset_of jdk-27.0.1+1)" "$(shasum -a 256 "$sandbox/served/$(asset_of jdk-27.0.1+1)" | awk '{ print $1 }')" > "$sandbox/workspace/policy/jdk-build-checksums.txt"
+run install-jdk 27
+installed 27.0.1+1 || fail "an archive matching its pinned SHA-256 installs: $output"
+
+# A tarball whose release file names another build installs nothing.
+fresh "$key" "one|ADOPTIUM|27"
+build jdk-27.0.1+1 30 "$key" mislabelled_tarball; publish_builds
+run install-jdk 27
+[ "$exit_code" -eq 3 ] && ! installed 27.0.1+1 || fail "a mislabelled JDK fails verification: $exit_code $output"
+
+# An entry whose link isn't the one its release gives is skipped, and named.
+fresh "$key" "one|ADOPTIUM|27"
+build jdk-27.0.1+1 30 "$key"; publish_builds "https://github.com/adoptium/temurin27-binaries/releases/download/jdk-27.0.1%2B1/../evil/$(asset_of jdk-27.0.1+1)"
+run install-jdk 27
+[ "$exit_code" -ne 0 ] && ! installed 27.0.1+1 || fail "an entry with another link installs nothing"
+case "$output" in *"Skipping a malformed Adoptium build entry: jdk-27.0.1+1"*) ;; *) fail "an entry with another link is named: $output" ;; esac
+
+# A build younger than the minimum release age is held back, and the previous patch is installed; so is one whose archive GitHub says was uploaded again
+# lately, whatever Adoptium's time.
+fresh "$key" "one|ADOPTIUM|27"
+build jdk-27.0.1+1 30 "$key"; build jdk-27.0.2+3 2 "$key"; build jdk-27.0.3+1 20 "$key" jdk_tarball 1; publish_builds
 run install
 installed 27.0.1+1 || fail "the previous patch is installed: $output"
-if installed 27.0.2+3; then fail "a young build is held back"; fi
+if installed 27.0.2+3 || installed 27.0.3+1; then fail "young builds are held back"; fi
 case "$output" in *"Holding back JDK build jdk-27.0.2+3 until "*) ;; *) fail "a young build is reported: $output" ;; esac
+case "$output" in *"Holding back JDK build jdk-27.0.3+1 until "*) ;; *) fail "a build uploaded again lately is held back: $output" ;; esac
 
-# An unexpired override installs a young build.
-fresh "$key" "one|ADOPTIUM|27"; : > "$sandbox/builds"
+# An unexpired override installs a young build; a later run never installs an older build than it.
+fresh "$key" "one|ADOPTIUM|27"
 build jdk-27.0.1+1 30 "$key"; build jdk-27.0.2+3 2 "$key"; publish_builds
 printf 'jdk 27 jdk-27.0.2+3 2999-01-01 the owner moves now\n' > "$sandbox/workspace/policy/release-age-overrides.txt"
 run install
 installed 27.0.2+3 || fail "an override installs a young build: $output"
+rm "$sandbox/workspace/policy/release-age-overrides.txt"
+run install
+if installed 27.0.1+1; then fail "an older build than the newest installed isn't installed"; fi
+case "$output" in *"Keeping JDK jdk-27.0.2+3"*) ;; *) fail "keeping the newer install is reported: $output" ;; esac
+
+# A folder left where an install goes, with no marker (an interrupted install, say), is moved aside, and the install goes ahead.
+fresh "$key" "one|ADOPTIUM|27"
+build jdk-27.0.1+1 30 "$key"; publish_builds
+mkdir -p "$sandbox/home/Library/Java/JavaVirtualMachines/temurin-27.0.1+1.jdk/leftover"
+run install
+installed 27.0.1+1 && [ ! -e "$sandbox/home/Library/Java/JavaVirtualMachines/temurin-27.0.1+1.jdk/leftover" ] || fail "an unmarked folder is moved aside and the install goes ahead: $output"
+ls "$sandbox/home/Library/Java/JavaVirtualMachines/.workspace-quarantine/"temurin-27.0.1+1.jdk.*/leftover >/dev/null 2>&1 || fail "the unmarked folder is kept in quarantine"
+
+# An install while another runs is refused; a lock its owner left behind is taken over.
+fresh "$key" "one|ADOPTIUM|27"
+build jdk-27.0.1+1 30 "$key"; publish_builds
+mkdir -p "$sandbox/workspace/.workspace-run-state" && ln -s "$$" "$sandbox/workspace/.workspace-run-state/jdk-install.lock"
+run install-jdk 27
+[ "$exit_code" -ne 0 ] && ! installed 27.0.1+1 || fail "an install while another runs is refused"
+case "$output" in *"Another JDK install is running"*) ;; *) fail "the running install is named: $output" ;; esac
+rm "$sandbox/workspace/.workspace-run-state/jdk-install.lock" && ln -s 999999 "$sandbox/workspace/.workspace-run-state/jdk-install.lock"
+run install-jdk 27
+installed 27.0.1+1 || fail "a lock left by an exited install is taken over: $output"
+
+# Adoptium out of reach: with the JDK version installed, an update warns and carries on; without it, it fails.
+fresh "$key" "one|ADOPTIUM|27"
+build jdk-27.0.1+1 30 "$key"; publish_builds
+run install
+sed -i '' '/assets\/feature_releases/d' "$sandbox/routes"
+run update
+[ "$exit_code" -eq 0 ] || fail "an unreachable Adoptium with the JDK version installed carries on: $output"
+case "$output" in *"Warning: Adoptium can't be reached"*) ;; *) fail "an unreachable Adoptium is reported: $output" ;; esac
+fresh "$key" "one|ADOPTIUM|27"
+run update
+[ "$exit_code" -ne 0 ] || fail "an unreachable Adoptium with nothing installed fails"
 
 # Listed repos naming different JDK versions are refused, naming each, and nothing is installed.
-fresh "$key" "one|ADOPTIUM|27" "two|ADOPTIUM|25"; : > "$sandbox/builds"
+fresh "$key" "one|ADOPTIUM|27" "two|ADOPTIUM|25"
 build jdk-27.0.1+1 30 "$key"; publish_builds
 run install
 [ "$exit_code" -ne 0 ] || fail "different JDK versions fail"
 case "$output" in *"one 27, two 25"*"Fix these files by hand"*) ;; *) fail "different JDK versions are named, with what fixes them: $output" ;; esac
 
 # A repo left out of the module list (facts) is neither checked nor installed for.
-fresh "$key" "one|ADOPTIUM|27" "facts|ADOPTIUM|25"; : > "$sandbox/builds"
+fresh "$key" "one|ADOPTIUM|27" "facts|ADOPTIUM|25"
 build jdk-27.0.1+1 30 "$key"; build jdk-25.0.2+10 300 "$key"; publish_builds
 run install
 [ "$exit_code" -eq 0 ] || fail "an unlisted repo isn't checked: $output"
@@ -214,13 +316,13 @@ run check
 case "$output" in *"Missing JDK 27"*"just ensure-workspace-requirements"*) ;; *) fail "a missing JDK is named with its fix: $output" ;; esac
 
 # A tarball with entries escaping its folder, and a malformed release name, install nothing.
-fresh "$key" "one|ADOPTIUM|27"; : > "$sandbox/builds"
+fresh "$key" "one|ADOPTIUM|27"
 build jdk-27.0.1+1 30 "$key" escaping_tarball; publish_builds
-run install
-[ "$exit_code" -ne 0 ] || fail "an escaping tarball fails"
+run install-jdk 27
+[ "$exit_code" -eq 3 ] || fail "an escaping tarball fails verification: $exit_code"
 case "$output" in *"holds entries outside its folder"*) ;; *) fail "an escaping tarball is named: $output" ;; esac
 [ ! -e "$sandbox/home/Library/Java/escaped" ] && [ ! -e "$sandbox/home/Library/escaped" ] || fail "nothing escapes"
-fresh "$key" "one|ADOPTIUM|27"; : > "$sandbox/builds"
+fresh "$key" "one|ADOPTIUM|27"
 printf '27 jdk-27.0.1+1/../../x %s\n' "$(( now - 30 * day ))" > "$sandbox/builds"; publish_builds
 run install
 [ "$exit_code" -ne 0 ] || fail "a malformed release name fails"
@@ -228,13 +330,13 @@ case "$output" in *"Skipping a malformed Adoptium build entry: jdk-27.0.1+1/../.
 
 # An interrupted JDK move's backups make the check refuse, saying how to recover.
 fresh "$key" "one|ADOPTIUM|28" "two|ADOPTIUM|27"
-mkdir -p "$sandbox/workspace/.workspace-run-state/jdk-move/one" && echo entry > "$sandbox/workspace/.workspace-run-state/jdk-move/one/gradle_gradle-daemon-jvm.properties.entry"
+mkdir -p "$sandbox/workspace/.workspace-run-state/jdk-move/one" && echo entry > "$sandbox/workspace/.workspace-run-state/jdk-move/one/gradle_gradle-daemon-jvm_properties.entry"
 run check
 [ "$exit_code" -ne 0 ] || fail "an interrupted move fails the check"
 case "$output" in *"An interrupted JDK move left the repos on different JDK versions (one 28, two 27). Run \`just update-workspace\`: it first puts back what the move wrote, then carries on."*) ;; *) fail "an interrupted move says how to recover: $output" ;; esac
 
 # Removing the JDKs nobody names keeps the newest build of the JDK version and removes the rest.
-fresh "$key" "one|ADOPTIUM|27"; : > "$sandbox/builds"
+fresh "$key" "one|ADOPTIUM|27"
 build jdk-25.0.2+10 300 "$key"; build jdk-27.0.1+1 30 "$key"; publish_builds
 run install-jdk 25 && run install
 run remove-unneeded-jdks
@@ -242,7 +344,7 @@ installed 27.0.1+1 || fail "the JDK version stays: $output"
 if installed 25.0.2+10; then fail "a JDK no repo names is removed: $output"; fi
 
 # A fresh workspace installs with no repos yet, then installs the JDK version once the repos are cloned.
-fresh "$key"; : > "$sandbox/builds"
+fresh "$key"
 build jdk-27.0.1+1 30 "$key"; publish_builds
 run install
 [ "$exit_code" -eq 0 ] || fail "installing before any repo is cloned: $output"

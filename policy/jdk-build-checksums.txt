@@ -1,0 +1,13 @@
+# The SHA-256 of JDK build archives the workspace installs, pinned. When the archive being installed has a line here, it must match it, as well as verifying
+# against the JDK signing key (policy/jdk-signing-key.txt); an archive with no line is installed on its signature alone.
+# One archive per line: asset-name sha256
+#   asset-name  the archive's name on Adoptium's GitHub release, OpenJDK<major>U-jdk_<arch>_mac_hotspot_<version>.tar.gz
+#   sha256      its SHA-256, in lower-case hex
+#
+# OpenJDK27U-jdk_aarch64_mac_hotspot_27.0.1.1_4.tar.gz (jdk-27.0.1.1+4, checked on 31 December 2026):
+#   1. Its SHA-256, computed on the archive downloaded from https://github.com/adoptium/temurin27-binaries/releases/download/jdk-27.0.1.1%2B4/, equals the
+#      checksum Adoptium's API gives (https://api.adoptium.net/v3/assets/feature_releases/27/ga?os=mac&architecture=aarch64&image_type=jdk&vendor=eclipse).
+#   2. homebrew-cask's temurin cask pins this build's .pkg, not the .tar.gz, at commit fb092e5ec6ca2dca9a38531149a8710b198b52a3 (19 November 2026, before
+#      the 24 December incident): sha256 3f54805362180e0cb8df754bb6447132b82a12999f60843e8d7d343957dbbe21. The .pkg downloaded from the same release matches
+#      it, and its payload, temurin-27.jdk, holds the same 386 files, byte for byte, as this archive's jdk-27.0.1.1+4 folder.
+OpenJDK27U-jdk_aarch64_mac_hotspot_27.0.1.1_4.tar.gz bd5ff11de5e247372e8b27df700938bd02fe8fe81e24cd297e1daeb027d3151b

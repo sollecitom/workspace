@@ -29,6 +29,7 @@ readonly base_image_digests_file_name="base-image-digests.txt"
 readonly release_age_overrides_file="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)/policy/release-age-overrides.txt"
 workspace_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 source "$workspace_root/scripts/jdk-version.sh"
+source "$workspace_root/scripts/jdk-installs.sh"
 source "$workspace_root/scripts/jdk-move.sh"
 # The JDK version an update is moving every listed repo to, while the move is in flight; empty otherwise (see jdk-move.sh).
 jdk_candidate=""
@@ -36,8 +37,13 @@ jdk_candidate=""
 jdk_current=""
 # The JDK moves held back in this run, for the update summary.
 jdk_held_lines=""
-# The repo whose build failed on the candidate, which puts every repo back and runs the module loop again.
+# The repo whose update or build failed on the candidate, and which step, which puts every repo back and runs the module loop again.
 jdk_candidate_failed_in=""
+jdk_candidate_failed_step=""
+# Whether a producer was published on the candidate in this run, so an exit before the move commits says to republish.
+jdk_published_on_candidate=0
+# Held for the length of an update run, so a second one refuses instead of putting back the first one's move in flight.
+update_lock="$workspace_root/.workspace-run-state/update.lock"
 
 cleanup() {
     cd "$start_dir"
@@ -57,9 +63,13 @@ on_exit() {
     local exit_code="$?"
     if [ "$exit_code" -ne 0 ]; then restore_base_image_files; fi
     if [ "$exit_code" -ne 0 ] && [ -n "$jdk_candidate" ]; then
-        echo "Putting back what the move to JDK $jdk_candidate wrote, so every repo stays on JDK $jdk_current..." >&2
+        echo "Putting back what the move to JDK $jdk_candidate wrote, so every repo stays on JDK $jdk_current. To stop the next update retrying it until a date, add \`jdk $jdk_candidate YYYY-MM-DD reason\` to policy/version-holds.txt." >&2
         restore_jdk_move_entries
     fi
+    if [ "$exit_code" -ne 0 ] && [ "$jdk_published_on_candidate" -eq 1 ]; then
+        echo "This run published producers built on the JDK it was moving to, and Maven Local still holds them: run \`just build-workspace\` to publish them again on JDK $jdk_current." >&2
+    fi
+    drop_lock "$update_lock"
     cleanup
     exit "$exit_code"
 }
@@ -189,11 +199,25 @@ run_command_with_live_logging() {
     return "$exit_code"
 }
 
+# The environment that runs the current repo's recipe on its verified JDK, as `env VARIABLE=value … ` for a shell command; nothing for a repo without a daemon
+# file (the workspace itself). The recipe runs in a login shell, which may set JAVA_HOME again, so the environment goes on its command.
+recipe_jdk_environment() {
+    local variables variable words="env "
+
+    [ -f "$daemon_jvm_properties_path" ] || return 0
+    variables=$(workspace_jdk_environment "$PWD") || return 1
+    while IFS= read -r variable; do
+        words+="$(printf '%q' "$variable") "
+    done <<< "$variables"
+    printf '%s' "$words"
+}
+
 run_just_recipe_with_gradle_lock_retry() {
     local recipe="$1"
     local log_file
     local exit_code
     local shell_command
+    local environment
 
     if [ -n "$last_recipe_log_file" ]; then
         rm -f "$last_recipe_log_file"
@@ -202,7 +226,8 @@ run_just_recipe_with_gradle_lock_retry() {
 
     log_file=$(mktemp)
     last_recipe_log_file="$log_file"
-    printf -v shell_command 'cd %q && just --justfile ./justfile %q' "$(pwd)" "$recipe"
+    environment=$(recipe_jdk_environment) || exit 1
+    printf -v shell_command 'cd %q && %sjust --justfile ./justfile %q' "$(pwd)" "$environment" "$recipe"
 
     build_warnings start
     run_command_with_live_logging "$shell_command" "$log_file" && exit_code=0 || exit_code=$?
@@ -577,7 +602,7 @@ remove_stale_accepted_vulnerabilities() {
 
 collect_module_summary() {
     if [ -x ./gradlew ]; then
-        WORKSPACE_UPDATE_EVENTS_FILE="$workspace_events_file" ./gradlew -q updateSummary 2>/dev/null \
+        WORKSPACE_UPDATE_EVENTS_FILE="$workspace_events_file" with_workspace_jdk "$PWD" ./gradlew -q updateSummary 2>/dev/null \
             | sanitize_gradle_output \
             | grep -Ev '^(retries|retryBackOffMs): ' || true
     fi
@@ -851,7 +876,10 @@ run_module_update() {
     print_header "Updating" "$module"
     cd_module "$module"
     prepare_base_image_policy "$module"
-    WORKSPACE_UPDATE_EVENTS_FILE="$workspace_events_file" run_just_recipe_with_gradle_lock_retry update-all
+    if ! WORKSPACE_UPDATE_EVENTS_FILE="$workspace_events_file" run_just_recipe_with_gradle_lock_retry update-all; then
+        fail_step "$module" "update step"
+        return 0
+    fi
     record_held_releases_of_last_recipe
     if [ -n "$summary_file" ]; then
         module_summary=$(collect_module_summary)
@@ -881,12 +909,14 @@ run_module_update_internal() {
     echo "✓ $module internal dependencies updated successfully"
 }
 
-# A failed build exits, as it always has, unless a JDK move is in flight: then the run puts every repo back and goes round again without it.
-fail_build() {
+# A failed update step or build exits, as it always has, unless a JDK move is in flight: then the run puts every repo back and goes round again without it.
+fail_step() {
     local module="$1"
+    local step="$2"
 
     [ -n "$jdk_candidate" ] || exit 1
     jdk_candidate_failed_in="$module"
+    jdk_candidate_failed_step="$step"
 }
 
 run_module_build() {
@@ -896,7 +926,7 @@ run_module_build() {
     print_header "Building" "$module"
     cd_module "$module"
     if ! run_just_recipe_with_gradle_lock_retry build; then
-        fail_build "$module"
+        fail_step "$module" build
         return 0
     fi
     if [ -n "$summary_file" ]; then
@@ -919,7 +949,7 @@ run_module_rebuild() {
     print_header "Rebuilding" "$module"
     cd_module "$module"
     if ! run_just_recipe_with_gradle_lock_retry rebuild; then
-        fail_build "$module"
+        fail_step "$module" build
         return 0
     fi
     if [ "$keep_state" -eq 0 ]; then
@@ -970,17 +1000,18 @@ ensure_license_audit_runner() {
 
     print_header "Preparing" "license audit runner"
     cd "$start_dir/tools"
-    ./gradlew --quiet --warning-mode none --no-configuration-cache :tools-license-audit-app:installDist
+    with_workspace_jdk "$start_dir/tools" ./gradlew --quiet --warning-mode none --no-configuration-cache :tools-license-audit-app:installDist
     license_audit_runner_ready=1
     echo "✓ License audit runner prepared successfully"
 }
 
-# The JDK the licence-audit runner runs on: tools' JDK version, which its Gradle compiled it for. It's the one JVM the workspace runs outside Gradle.
+# The JDK the licence-audit runner runs on: the workspace's verified install of tools' JDK version, which its Gradle compiled it for. It's the one JVM the
+# workspace runs outside Gradle.
 license_audit_runner_java_home() {
     local jdk_version
 
     jdk_version=$(daemon_jdk_version "$start_dir/tools") || return 1
-    /usr/libexec/java_home -v "$jdk_version"
+    workspace_jdk_home "$jdk_version"
 }
 
 run_module_license_audit() {
@@ -1091,17 +1122,6 @@ pipeline_includes_step() {
     return 1
 }
 
-# Once the last repo's build passes on the candidate, the move is committed: its backups go, and nothing is put back after.
-commit_jdk_move_after_last_build() {
-    local module="$1"
-
-    [ -n "$jdk_candidate" ] && [ "$module" = "${modules##* }" ] || return 0
-    commit_jdk_move
-    echo "✓ Every listed repo moved from JDK $jdk_current to JDK $jdk_candidate"
-    jdk_current="$jdk_candidate"
-    jdk_candidate=""
-}
-
 run_module_pipeline() {
     local module="$1"
     shift
@@ -1118,10 +1138,12 @@ run_module_pipeline() {
             update)
                 has_pending_base_image_state=1
                 summary_file="$pipeline_update_summary_file"
-                if [ -n "$jdk_candidate" ] && [ -f "$start_dir/$module/$daemon_jvm_properties_path" ]; then
-                    move_repo_to_jdk_candidate "$module"
+                if [ -n "$jdk_candidate" ] && [ -f "$start_dir/$module/$daemon_jvm_properties_path" ] && ! move_repo_to_jdk_candidate "$module"; then
+                    fail_step "$module" "move"
+                    return 0
                 fi
                 run_module_update "$module" 1
+                [ -z "$jdk_candidate_failed_in" ] || return 0
                 ;;
             update-internal)
                 summary_file="$pipeline_internal_update_summary_file"
@@ -1136,7 +1158,6 @@ run_module_pipeline() {
                 else
                     run_module_build "$module"
                 fi
-                commit_jdk_move_after_last_build "$module"
                 ;;
             rebuild)
                 summary_file=""
@@ -1147,10 +1168,10 @@ run_module_pipeline() {
                 else
                     run_module_rebuild "$module"
                 fi
-                commit_jdk_move_after_last_build "$module"
                 ;;
             publish)
                 summary_file=""
+                if [ -n "$jdk_candidate" ]; then jdk_published_on_candidate=1; fi
                 run_module_publish "$module"
                 ;;
             push)
@@ -1187,6 +1208,16 @@ run_module_pipeline() {
     fi
 }
 
+# Every repo passed every step on the candidate: the move commits, its backups go, and nothing is put back after.
+commit_jdk_move_after_the_module_loop() {
+    [ -n "$jdk_candidate" ] || return 0
+    commit_jdk_move
+    echo "✓ Every listed repo moved from JDK $jdk_current to JDK $jdk_candidate"
+    jdk_current="$jdk_candidate"
+    jdk_candidate=""
+    jdk_published_on_candidate=0
+}
+
 # Only a run that both updates and builds moves the JDK version, so every other flow sees the repos on one version.
 pipeline_moves_jdk() {
     pipeline_includes_step update "$@" && { pipeline_includes_step build "$@" || pipeline_includes_step rebuild "$@"; }
@@ -1202,7 +1233,7 @@ recover_interrupted_jdk_move() {
 # Picks this run's candidate and prepares it: installs its JDK beside the current one, and has Gradle write its daemon file once, in the first listed repo. A
 # candidate that can't be prepared (Adoptium or Gradle's toolchain service unreachable, say) is held back, and the run carries on without it.
 prepare_jdk_move() {
-    local first_repo
+    local first_repo uncommitted status
 
     jdk_current=$(workspace_jdk_version "$modules") || exit 1
     [ -n "$jdk_current" ] || return 0
@@ -1210,27 +1241,58 @@ prepare_jdk_move() {
     [ -n "$jdk_candidate" ] || return 0
     first_repo=$(listed_repos "$modules" | head -n 1)
     print_header "Preparing the move to JDK $jdk_candidate in" "$first_repo"
-    if ! ensure_workspace_requirements install-jdk "$jdk_candidate" || ! write_jdk_candidate_daemon_file "$first_repo" "$jdk_candidate"; then
-        restore_jdk_move_entries
-        hold_jdk_move "Holding back JDK $jdk_candidate: it couldn't be installed, or Gradle couldn't write its daemon file in $first_repo (see the output above); every repo stays on JDK $jdk_current"
+    uncommitted=$(repos_with_uncommitted_daemon_files)
+    if [ -n "$uncommitted" ]; then
+        hold_back_unprepared_jdk_move "the daemon file has uncommitted changes in $uncommitted"
+        return 0
+    fi
+    if ensure_workspace_requirements install-jdk "$jdk_candidate"; then status=0; else status=$?; fi
+    if [ "$status" -eq "$jdk_verification_failed" ]; then
+        echo "JDK $jdk_candidate failed verification (see the message above), so nothing was installed and the update stops: this is no routine hold. Check Adoptium's announcements before anything else; don't override it." >&2
         jdk_candidate=""
+        exit 1
+    fi
+    if [ "$status" -ne 0 ]; then
+        hold_back_unprepared_jdk_move "its JDK couldn't be installed (see the output above)"
+        return 0
+    fi
+    if ! write_jdk_candidate_daemon_file "$first_repo" "$jdk_candidate"; then
+        restore_jdk_move_entries
+        hold_back_unprepared_jdk_move "Gradle couldn't write its daemon file in $first_repo (updateDaemonJvm, see the output above)"
     fi
 }
 
-# A build failed on the candidate: every repo goes back to the current JDK version, the summaries start again, and the module loop runs again without it.
+# The listed repos whose daemon file has uncommitted changes, which a move would mix with its own.
+repos_with_uncommitted_daemon_files() {
+    local repo
+
+    for repo in $(listed_repos "$modules"); do
+        if daemon_file_uncommitted "$repo"; then printf '%s ' "$repo"; fi
+    done
+}
+
+hold_back_unprepared_jdk_move() {
+    hold_jdk_move "Holding back JDK $jdk_candidate: $1; every repo stays on JDK $jdk_current"
+    jdk_candidate=""
+}
+
+# An update step or a build failed on the candidate: every repo goes back to the current JDK version, the summaries start again, and the module loop runs again without it.
 hold_back_failed_jdk_move() {
     local file
 
     cd "$start_dir"
     restore_jdk_move_entries
-    hold_jdk_move "Holding back JDK $jdk_candidate: the build failed on it in $jdk_candidate_failed_in (see its output above); every repo stays on JDK $jdk_current; to stop retrying until a date, add \`jdk $jdk_candidate YYYY-MM-DD reason\` to policy/version-holds.txt"
+    hold_jdk_move "Holding back JDK $jdk_candidate: the $jdk_candidate_failed_step failed on it in $jdk_candidate_failed_in (see its output above); every repo stays on JDK $jdk_current; to stop retrying until a date, add \`jdk $jdk_candidate YYYY-MM-DD reason\` to policy/version-holds.txt"
     jdk_candidate=""
     jdk_candidate_failed_in=""
+    jdk_candidate_failed_step=""
     # The licence-audit runner may have been reinstalled for the candidate, so it is prepared again on the current JDK version.
     license_audit_runner_ready=0
     for file in "$pipeline_update_summary_file" "$pipeline_internal_update_summary_file" "$pipeline_build_summary_file" "${pipeline_build_summary_file:+$pipeline_build_summary_file.totals}"; do
         if [ -n "$file" ]; then : > "$file"; fi
     done
+    # The warnings summary covers only the pass that counts.
+    if [ -n "$pipeline_problems_reports_dir" ]; then find "$pipeline_problems_reports_dir" -mindepth 1 -delete; fi
     clear_workspace_events
     reset_base_image_state
 }
@@ -1248,6 +1310,10 @@ run_execute_pipeline() {
     validate_workspace_recipes "${steps[@]}"
 
     if pipeline_includes_step update "${steps[@]}"; then
+        if ! take_lock "$update_lock"; then
+            echo "Another \`just update-workspace\` is running (process $(readlink "$update_lock")); rerun once it finishes" >&2
+            exit 1
+        fi
         recover_interrupted_jdk_move
         ensure_workspace_requirements update
     elif execute_requires_workspace_requirements "${steps[@]}"; then
@@ -1293,6 +1359,7 @@ run_execute_pipeline() {
         [ -n "$jdk_candidate_failed_in" ] || break
         hold_back_failed_jdk_move
     done
+    commit_jdk_move_after_the_module_loop
     if pipeline_includes_step cleanup "${steps[@]}"; then
         ensure_workspace_requirements remove-unneeded-jdks
     fi

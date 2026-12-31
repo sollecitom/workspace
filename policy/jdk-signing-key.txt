@@ -9,6 +9,8 @@
 #      RSA 2048, created 2021-11-16, the same user id, no revocation.
 # Confirmed on a known release: the signature of OpenJDK27U-jre_aarch64_mac_hotspot_27.0.1.1_4.tar.gz (jdk-27.0.1.1+4) verifies with VALIDSIG naming this
 # primary key.
-# Adoptium reported a CI secrets exposure on 24 December 2026 and said the affected secrets were rotated; public reports say this key was not among the
-# exposed secrets, and Adoptium has published no replacement or revocation as of the date above.
+# Adoptium reported a CI secrets exposure on 24 December 2026 and said the affected secrets were rotated, without listing them. This key was not a GitHub
+# secret in the repositories targeted, but the Jenkins payloads went after the signing job's workspace, and StepSecurity says it can't call the key safe.
+# Adoptium has published no replacement or revocation as of the date above. That's why policy/jdk-build-checksums.txt also pins the SHA-256 of each build the
+# workspace installs, checked against a source dated before the incident.
 3B04D753C9050D9A5D343F39843C48A565F8F04B

@@ -10,8 +10,11 @@
 
 # The daemon file Gradle wrote for the candidate, copied into each repo as it moves.
 jdk_candidate_daemon_file="$jdk_move_dir/candidate-daemon-jvm.properties"
-# Written as an entry's hash while Gradle writes the file, so a restore after a kill then counts whatever the file holds as written by the run.
+# Written, with the candidate, as an entry's hash while Gradle writes the file: a restore after a kill then counts the file as written by the run only if it
+# names the candidate.
 readonly written_by_gradle="written-by-gradle"
+# Where a restore keeps the original of each file it leaves alone, so nothing the move backed up is lost.
+jdk_move_originals_dir="$workspace_root/.workspace-run-state/jdk-move-originals"
 readonly absent_hash="absent"
 
 sha256_of_file() {
@@ -137,13 +140,22 @@ restore_jdk_move_entry() {
 
     if [ "$current" = "$original_hash" ]; then
         :
-    elif [ "$current" = "$written" ] || { [ "$written" = "$written_by_gradle" ] && [ -z "$key" ]; }; then
+    elif [ "$current" = "$written" ] || written_by_gradle_for_the_candidate "$written" "$key" "$file"; then
         put_back_original "$file" "$key" "$presence" "$original"
         echo "Put back ${key:+$key in }$target in $repo, as it was before the JDK move"
     else
-        report_left_alone "$repo" "$target" "$key"
+        keep_original_left_alone "$repo" "$target" "$key" "$presence" "$original"
     fi
     rm -f "$original"
+}
+
+# Whether an entry made while Gradle wrote the candidate's daemon file finds the file naming the candidate, which only Gradle's write can have put there.
+written_by_gradle_for_the_candidate() {
+    local written="$1"
+    local key="$2"
+    local file="$3"
+
+    [ -z "$key" ] && [[ "$written" == "$written_by_gradle:"* ]] && [ -f "$file" ] && [ "$(sed -n 's/^toolchainVersion=//p' "$file")" = "${written#"$written_by_gradle:"}" ]
 }
 
 put_back_original() {
@@ -163,15 +175,22 @@ put_back_original() {
     fi
 }
 
-report_left_alone() {
+# Keeps the original of a file the restore leaves alone, and reports both.
+keep_original_left_alone() {
     local repo="$1"
     local target="$2"
     local key="$3"
+    local presence="$4"
+    local original="$5"
+    local kept
 
+    kept="$jdk_move_originals_dir/$repo/$(printf '%s' "$target" | tr '/.' '__')${key:+_$key}.original"
+    mkdir -p "$(dirname "$kept")"
+    if [ "$presence" = present ]; then cp "$original" "$kept"; else printf '(the file had no %s before the move)\n' "${key:-content}" > "$kept"; fi
     if [ "$target" = "$daemon_jvm_properties_path" ]; then
-        echo "$target in $repo changed since the update wrote it; left as is. Fix $workspace_root/$repo/$target by hand, so it names the same JDK version as the other listed repos" >&2
+        echo "$target in $repo changed since the update wrote it; left as is. Its original is kept in $kept. Fix $workspace_root/$repo/$target by hand, so it names the same JDK version as the other listed repos" >&2
     else
-        echo "${key:+$key in }$target in $repo changed since the update wrote it; left as is" >&2
+        echo "${key:+$key in }$target in $repo changed since the update wrote it; left as is. Its original ${key:+$key }is kept in $kept" >&2
     fi
 }
 
@@ -182,8 +201,8 @@ write_jdk_candidate_daemon_file() {
     local candidate="$2"
     local daemon_file="$workspace_root/$repo/$daemon_jvm_properties_path"
 
-    write_jdk_move_entry "$repo" "$daemon_jvm_properties_path" "" "$written_by_gradle" "$daemon_file"
-    (cd "$workspace_root/$repo" && ./gradlew --quiet updateDaemonJvm "--jvm-version=$candidate" --jvm-vendor=adoptium) || return 1
+    write_jdk_move_entry "$repo" "$daemon_jvm_properties_path" "" "$written_by_gradle:$candidate" "$daemon_file"
+    (cd "$workspace_root/$repo" && with_workspace_jdk "$workspace_root/$repo" ./gradlew --quiet updateDaemonJvm "--jvm-version=$candidate" --jvm-vendor=adoptium) || return 1
     if [ "$(daemon_jdk_version "$workspace_root/$repo")" != "$candidate" ]; then
         echo "updateDaemonJvm in $repo didn't write JDK $candidate to $daemon_jvm_properties_path" >&2
         return 1
@@ -193,10 +212,20 @@ write_jdk_candidate_daemon_file() {
     rm -f "$(jdk_move_entry "$repo" "$daemon_jvm_properties_path")"
 }
 
-# Moves a repo to the candidate: backs up its daemon file, then copies the candidate's in.
+# Whether a repo's daemon file has changes git hasn't committed, which a move would mix with its own.
+daemon_file_uncommitted() {
+    ! git -C "$workspace_root/$1" diff --quiet HEAD -- "$daemon_jvm_properties_path" 2>/dev/null
+}
+
+# Moves a repo to the candidate: backs up its daemon file, then copies the candidate's in. Refuses a daemon file with uncommitted changes.
 move_repo_to_jdk_candidate() {
     local repo="$1"
     local daemon_file="$workspace_root/$repo/$daemon_jvm_properties_path"
+
+    if daemon_file_uncommitted "$repo"; then
+        echo "$daemon_file has uncommitted changes, so the JDK move leaves $repo alone" >&2
+        return 1
+    fi
 
     back_up_file_before_write "$repo" "$daemon_jvm_properties_path" "$jdk_candidate_daemon_file"
     cp "$jdk_candidate_daemon_file" "$daemon_file.jdk-move"
