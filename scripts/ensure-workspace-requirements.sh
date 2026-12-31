@@ -48,7 +48,8 @@ is_held() {
     local kind hold_name hold_version until reason
 
     [ -f "$holds_file" ] || return 1
-    today="$(date +%F)"
+    # In UTC, as every other date in the policy files is read.
+    today="$(date -u +%F)"
 
     while read -r kind hold_name hold_version until reason; do
         # A jdk hold has a shape of its own, read by jdk_hold (jdk-version.sh).
@@ -116,13 +117,18 @@ require_module_list() {
 
 # Installs the JDK version the listed repos name; nothing before any is cloned.
 ensure_workspace_jdk() {
-    local version
+    local version status
 
     require_module_list
     version=$(workspace_jdk_version "$modules") || exit 1
     [ -n "$version" ] || return 0
     echo "Ensuring JDK $version, the listed repos' JDK version, is installed..."
-    install_workspace_jdk "$version" || exit 1
+    install_workspace_jdk "$version" && status=0 || status=$?
+    if [ "$status" -eq "$jdk_source_unreachable" ] && [ -n "$(installed_jdk_releases "$version")" ]; then
+        echo "Warning: Adoptium can't be reached, so a newer build of JDK $version can't be looked for; carrying on with the installed $(installed_jdk_releases "$version" | tail -n 1)" >&2
+        return 0
+    fi
+    [ "$status" -eq 0 ] || exit "$status"
 }
 
 verify_workspace_jdk_installed() {
@@ -173,7 +179,7 @@ case "$mode" in
         ;;
     install-jdk)
         # A JDK move's candidate, beside the current JDK version.
-        install_workspace_jdk "${3:?missing the JDK major to install}" || exit 1
+        install_workspace_jdk "${3:?missing the JDK major to install}" || exit
         ;;
     remove-unneeded-jdks)
         remove_workspace_jdks_nobody_names

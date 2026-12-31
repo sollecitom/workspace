@@ -126,7 +126,10 @@ print_warnings_summary | grep -Fx '║  No warnings from the tasks this run exec
 if bash "$scripts/build-warnings.sh" restart 2>/dev/null; then exit 1; fi
 
 # Every recipe the pipeline runs keeps the report its Gradle invocations wrote, including one that fails.
-source <(sed -n '/^run_command_with_live_logging()/,/^}/p; /^run_just_recipe_with_gradle_lock_retry()/,/^}/p' "$scripts/workspace.sh")
+source <(sed -n '/^run_command_with_live_logging()/,/^}/p; /^recipe_jdk_environment()/,/^}/p; /^run_just_recipe_with_gradle_lock_retry()/,/^}/p' "$scripts/workspace.sh")
+# The recipe repos have no daemon file, so their recipes run in the environment they're given.
+workspace_root="$sandbox"
+source "$scripts/jdk-version.sh"
 last_recipe_log_file=""
 write_problems_report recipe "$(kotlin_warning USELESS_CAST "$sandbox/recipe/B.kt" 3 'Cast is redundant.' ':compileKotlin')"
 mv "$sandbox/recipe/build/reports/problems/problems-report.html" "$sandbox/report.html"
@@ -199,7 +202,7 @@ done
 
 # A pipeline run makes the kept reports' directory, hands it to the recipes, prints the box last and removes the directory.
 mkdir -p "$sandbox/workspace/scripts" "$sandbox/workspace/child/build/reports/problems" "$sandbox/workspace/tmp"
-cp "$scripts/workspace.sh" "$scripts/jdk-version.sh" "$scripts/jdk-move.sh" "$scripts/build-warnings.sh" "$sandbox/workspace/scripts/"
+cp "$scripts/workspace.sh" "$scripts/jdk-version.sh" "$scripts/jdk-installs.sh" "$scripts/jdk-move.sh" "$scripts/build-warnings.sh" "$sandbox/workspace/scripts/"
 printf '#!/usr/bin/env bash\nexit 0\n' > "$sandbox/workspace/scripts/ensure-workspace-requirements.sh"
 write_problems_report first "$(kotlin_warning DEPRECATION "$sandbox/workspace/child/D.kt" 9 "'fun d()' is deprecated." ':compileKotlin')"
 write_problems_report second "$(gradle_warning Deprecation 'Deprecated in the second invocation.' ':second')"

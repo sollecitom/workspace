@@ -131,6 +131,16 @@ if choose_jdk_candidate "$modules" 25 2>/dev/null; then fail "a malformed overri
 rm "$jdk_release_age_overrides_file"
 first_ga_age_days=100
 
+# A malformed jdk line in either policy file fails the run before anything is picked, whichever major it names, even when no newer major is looked at.
+available="25"
+printf 'jdk 31 2999-01-01\n' > "$jdk_holds_file"
+if choose_jdk_candidate "$modules" 25 2>/dev/null; then fail "a malformed hold on a major never considered fails the run"; fi
+rm "$jdk_holds_file"
+printf 'jdk 31 jdk-30.0.1+1 2999-01-01 a release of another major\n' > "$jdk_release_age_overrides_file"
+if choose_jdk_candidate "$modules" 25 2>/dev/null; then fail "a malformed override on a major never considered fails the run"; fi
+rm "$jdk_release_age_overrides_file"
+available="27 25"
+
 # A held major is held back, naming the hold; an expired hold is reported and the major moves; a malformed hold fails the run.
 printf 'jdk 27 2999-01-01 Jib fails on 27\n' > "$jdk_holds_file"
 choose
@@ -154,7 +164,6 @@ choose
 image_hold_for=""
 
 # A cap that can't be read holds every newer major back: the lowest Gradle version's distribution is missing.
-repos 9.9.4 9.9.5
 available="27 25"
 repos 9.9.4 9.7.0
 choose

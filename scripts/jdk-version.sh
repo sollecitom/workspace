@@ -15,6 +15,29 @@ jdk_release_age_overrides_file="$workspace_root/policy/release-age-overrides.txt
 # jdk_release_age_hold.
 readonly minimum_jdk_release_age_days=7
 readonly adoptium_api="https://api.adoptium.net/v3"
+# Every request the JDK scripts make stays on HTTPS, redirects included.
+https_only_curl=(curl -fsSL --proto '=https' --proto-redir '=https')
+
+# Takes a lock: a symbolic link naming the owner's process id, which one atomic step creates. A lock whose owner has exited is taken over; one whose owner
+# still runs is refused.
+take_lock() {
+    local lock="$1"
+    local owner
+
+    mkdir -p "$(dirname "$lock")"
+    ! ln -s "$$" "$lock" 2>/dev/null || return 0
+    owner=$(readlink "$lock" 2>/dev/null)
+    if [[ "$owner" =~ ^[0-9]+$ ]] && kill -0 "$owner" 2>/dev/null; then
+        return 1
+    fi
+    rm -f "$lock"
+    ln -s "$$" "$lock" 2>/dev/null
+}
+
+# Drops a lock this process holds.
+drop_lock() {
+    [ "$(readlink "$1" 2>/dev/null)" != "$$" ] || rm -f "$1"
+}
 
 # The JDK major named by the daemon file of the repo in the given directory; fails naming the file when it asks for a JDK the workspace can't install.
 daemon_jdk_version() {
@@ -227,7 +250,7 @@ java_cap_from_compatibility_table() {
 
 # The JDK majors Adoptium has released, highest first.
 adoptium_available_majors() {
-    curl -fsSL "$adoptium_api/info/available_releases" | jq -er '.available_releases | map(select(type == "number" and . == floor and . > 0)) | sort | reverse | .[]'
+    "${https_only_curl[@]}" "$adoptium_api/info/available_releases" | jq -er '.available_releases | map(select(type == "number" and . == floor and . > 0)) | sort | reverse | .[]'
 }
 
 # Adoptium's macOS architecture name for this machine.
@@ -240,17 +263,24 @@ adoptium_architecture() {
 }
 
 # Adoptium's GA JDK builds of a major for this machine, in the given order (ASC or DESC), as "release-name published-epoch-seconds link signature-link" lines.
-# An entry whose fields aren't of the expected shape is skipped, and named, so nothing malformed reaches a path or a download.
+# An entry is kept only when its links are exactly the ones its release name gives, on the release's GitHub tag, with the asset name
+# OpenJDK<major>U-jdk_<arch>_mac_hotspot_<version>.tar.gz, so nothing else reaches a path or a download; any other entry is skipped, and named. The tag's
+# `+` is written %2B, the only `%` a link can hold.
 adoptium_jdk_builds() {
     local major="$1"
     local order="$2"
     local architecture
 
     architecture=$(adoptium_architecture) || return 1
-    curl -fsSL "$adoptium_api/assets/feature_releases/$major/ga?os=mac&architecture=$architecture&image_type=jdk&vendor=eclipse&sort_order=$order&page_size=20" \
+    "${https_only_curl[@]}" "$adoptium_api/assets/feature_releases/$major/ga?os=mac&architecture=$architecture&image_type=jdk&vendor=eclipse&sort_order=$order&page_size=20" \
         | jq -r '.[] | [.release_name, (.binaries[0].updated_at | sub("\\.[0-9]+Z$"; "Z") | fromdateiso8601 | floor | tostring), .binaries[0].package.link, .binaries[0].package.signature_link] | map(tostring) | join(" ")' \
-        | awk -v major="$major" -v prefix="https://github.com/adoptium/temurin$major-binaries/releases/download/" '
-            NF == 4 && $1 ~ ("^jdk-" major "([.+][0-9.+]*)?$") && $2 ~ /^[0-9]+$/ && index($3, prefix) == 1 && index($4, prefix) == 1 && $3 !~ /[^A-Za-z0-9._~%+\/:-]/ && $4 !~ /[^A-Za-z0-9._~%+\/:-]/ { print; next }
+        | awk -v major="$major" -v architecture="$architecture" '
+            function expected_link(release,    version, tag, asset) {
+                version = substr(release, 5); tag = release; asset = version
+                gsub(/\+/, "%2B", tag); gsub(/\+/, "_", asset)
+                return "https://github.com/adoptium/temurin" major "-binaries/releases/download/" tag "/OpenJDK" major "U-jdk_" architecture "_mac_hotspot_" asset ".tar.gz"
+            }
+            NF == 4 && $1 ~ ("^jdk-" major "([.+][0-9]+)*$") && $2 ~ /^[0-9]+$/ && $3 == expected_link($1) && $4 == expected_link($1) ".sig" && $0 !~ /\.\./ { print; next }
             { print "Skipping a malformed Adoptium build entry: " substr($0, 1, 200) > "/dev/stderr" }'
 }
 
@@ -298,6 +328,13 @@ jdk_candidate_hold_reason() {
     done
 }
 
+# Fails, naming the line, on any malformed jdk line in the holds or the overrides file, whichever major it names, so a damaged line is found on the first run
+# rather than the run that would have needed it.
+validate_jdk_policy_lines() {
+    jdk_hold 0 >/dev/null || return 1
+    jdk_release_age_override 0 jdk-0 >/dev/null || return 1
+}
+
 # Picks the JDK version to move to in this run, once: the highest major Adoptium has released that's newer than the current one, no higher than Gradle's cap
 # (the lowest Gradle version among the listed repos), old enough, not held, and one every service may pin an image for. Sets jdk_candidate (empty when none
 # qualifies) and adds a “Holding back JDK …” line to jdk_held_lines for each newer major passed over, printing each. Fails on a malformed hold or override.
@@ -307,6 +344,7 @@ choose_jdk_candidate() {
     local majors major gradle cap="" cap_reason="" reason
 
     jdk_candidate=""
+    validate_jdk_policy_lines || return 1
     majors=$(adoptium_available_majors) || { hold_jdk_move "Holding back JDK moves: Adoptium's list of available releases can't be read"; return 0; }
     gradle=$(lowest_gradle_version "$modules")
     cap=$(gradle_java_cap "$gradle") || { cap_reason="$cap"; cap=""; }

@@ -15,16 +15,22 @@ digest25="sha256:$(printf '2%.0s' {1..64})"
 digest27="sha256:$(printf '7%.0s' {1..64})"
 pin25="example/java:25-jre-x@$digest25"
 pin27="example/java:27-jre-x@$digest27"
+key="0123456789ABCDEF0123456789ABCDEF01234567"
+case "$(uname -m)" in arm64|aarch64) architecture=aarch64 ;; *) architecture=x64 ;; esac
 
 fail() { echo "FAILED: $1" >&2; failures=$(( failures + 1 )); }
 
 fresh() {
     local repo
     rm -rf "$sandbox/workspace" "$sandbox/shims" "$sandbox/served" "$sandbox/gradle-home" && mkdir -p "$ws/scripts" "$ws/policy" "$sandbox/shims" "$sandbox/served"
-    cp "$scripts/workspace.sh" "$scripts/jdk-version.sh" "$scripts/jdk-move.sh" "$ws/scripts/"
-    printf '#!/usr/bin/env bash\nexit 0\n' > "$ws/scripts/build-warnings.sh"
-    printf '#!/usr/bin/env bash\necho "requirements $1 ${3:-}" >> "%s"\n' "$log" > "$ws/scripts/ensure-workspace-requirements.sh"
-    : > "$ws/justfile" && : > "$log"
+    cp "$scripts/workspace.sh" "$scripts/jdk-version.sh" "$scripts/jdk-installs.sh" "$scripts/jdk-move.sh" "$ws/scripts/"
+    # The warnings summary lists the problems reports the pipeline kept, which the recipes below leave one of per step.
+    printf '#!/usr/bin/env bash\n[ "$1" != summary ] || ls "$WORKSPACE_PROBLEMS_REPORTS_DIR"\n' > "$ws/scripts/build-warnings.sh"
+    # The requirements: each call logged; installing a JDK exits with the status in .install-jdk-status, if any.
+    printf '#!/usr/bin/env bash\necho "requirements $1 ${3:-}" >> "%s"\n[ "$1" != install-jdk ] || [ ! -f "%s/.install-jdk-status" ] || exit "$(cat "%s/.install-jdk-status")"\n' "$log" "$ws" "$ws" > "$ws/scripts/ensure-workspace-requirements.sh"
+    printf '%s\n' "$key" > "$ws/policy/jdk-signing-key.txt"
+    install 25 && install 27
+    : > "$ws/justfile" && : > "$log" && : > "$sandbox/environments.log"
     for repo in svc1 lib2 lib3; do
         mkdir -p "$ws/$repo/gradle/wrapper" "$ws/$repo/.recipes" "$ws/$repo/.fail"
         : > "$ws/$repo/justfile"
@@ -43,6 +49,10 @@ GRADLEW
     printf 'dockerBaseImageRepository=example/java\ndockerBaseImageVariant=jre-x\ndockerBaseImageParam=%s\nother=kept\n' "$pin25" > "$ws/svc1/gradle.properties"
     printf 'CVE-1\nCVE-2\n' > "$ws/svc1/.trivyignore"
     mkdir -p "$ws/svc1/security-scan" && : > "$ws/svc1/security-scan/build.gradle.kts"
+    for repo in svc1 lib2 lib3; do
+        git -C "$ws/$repo" init -q && git -C "$ws/$repo" add gradle gradle.properties .trivyignore 2>/dev/null
+        git -C "$ws/$repo" add gradle && git -C "$ws/$repo" -c user.name=fixture -c user.email=fixture@example.invalid commit -q -m fixture
+    done
     echo "an uncommitted edit" > "$ws/svc1/notes.txt"
     # The service's build reports CVE-1 as no longer found, so the update removes it from .trivyignore; its update step logs .trivyignore as it finds it.
     cat > "$ws/svc1/.recipes/build" <<'RECIPE'
@@ -67,6 +77,8 @@ if [ "\$3" = --summary ]; then echo "pull update-all update-internal-dependencie
 recipe="\$3"
 version=\$(sed -n 's/^toolchainVersion=//p' gradle/gradle-daemon-jvm.properties 2>/dev/null)
 echo "\$(basename "\$PWD") \$recipe \${version:-none}" >> "$log"
+echo "\$(basename "\$PWD") \$recipe \${version:-none} \${JAVA_HOME:-none} \${GRADLE_OPTS:-none} \$(env | grep -c '^ORG_GRADLE_PROJECT_org.gradle.java.installations.auto-detect=false\$')" >> "$sandbox/environments.log"
+[ -z "\${WORKSPACE_PROBLEMS_REPORTS_DIR:-}" ] || touch "\$WORKSPACE_PROBLEMS_REPORTS_DIR/report-of-\$(basename "\$PWD")-\$recipe-on-\${version:-none}"
 if [ -f ".fail/\$recipe" ] && { [ "\$(cat ".fail/\$recipe")" = any ] || [ "\$(cat ".fail/\$recipe")" = "\$version" ]; }; then echo "\$recipe failed"; exit 1; fi
 if [ -x ".recipes/\$recipe" ]; then exec ".recipes/\$recipe"; fi
 SHIM
@@ -85,7 +97,8 @@ SHIM
     printf '{"digest":"%s","tag_last_pushed":"2026-01-01T00:00:00.000Z"}' "$digest25" > "$sandbox/served/tag-25.json"
     printf '{"digest":"%s","tag_last_pushed":"2026-01-01T00:00:00.000Z"}' "$digest27" > "$sandbox/served/tag-27.json"
     printf '{"available_releases":[25,27]}' > "$sandbox/served/available.json"
-    printf '[{"release_name":"jdk-27+35","binaries":[{"updated_at":"2026-09-22T15:23:45Z","package":{"link":"https://github.com/adoptium/temurin27-binaries/releases/download/x/a.tar.gz","signature_link":"https://github.com/adoptium/temurin27-binaries/releases/download/x/a.tar.gz.sig"}}]}]' > "$sandbox/served/first-ga.json"
+    first_ga_link="https://github.com/adoptium/temurin27-binaries/releases/download/jdk-27%2B35/OpenJDK27U-jdk_${architecture}_mac_hotspot_27_35.tar.gz"
+    printf '[{"release_name":"jdk-27+35","binaries":[{"updated_at":"2026-09-22T15:23:45Z","package":{"link":"%s","signature_link":"%s.sig"}}]}]' "$first_ga_link" "$first_ga_link" > "$sandbox/served/first-ga.json"
     cat > "$sandbox/shims/curl" <<SHIM
 #!/usr/bin/env bash
 for url in "\$@"; do :; done
@@ -102,8 +115,18 @@ SHIM
     chmod +x "$sandbox/shims/"*
 }
 
+# A verified install of a JDK major, as the installer leaves it: its folder and its marker, naming the pinned key.
+install() {
+    local folder="$sandbox/Library/Java/JavaVirtualMachines/temurin-$1.0.1+1.jdk"
+
+    mkdir -p "$folder/Contents/Home/bin" "$ws/.workspace-run-state/jdk-installs"
+    printf '#!/bin/sh\n' > "$folder/Contents/Home/bin/java" && chmod +x "$folder/Contents/Home/bin/java"
+    printf 'release=jdk-%s.0.1+1\nmajor=%s\npath=%s\nsigning-key=%s\n' "$1" "$1" "$folder" "$key" > "$ws/.workspace-run-state/jdk-installs/jdk-$1.0.1+1.marker"
+}
+home_of() { printf '%s\n' "$sandbox/Library/Java/JavaVirtualMachines/temurin-$1.0.1+1.jdk/Contents/Home"; }
+
 run() {
-    output=$( cd "$ws" && HOME="$sandbox" GRADLE_USER_HOME="$sandbox/gradle-home" PATH="$sandbox/shims:$PATH" WORKSPACE_PRODUCERS="svc1 lib2 lib3" bash scripts/workspace.sh execute "$modules" "$@" 2>&1 )
+    output=$( cd "$ws" && GRADLE_OPTS= HOME="$sandbox" GRADLE_USER_HOME="$sandbox/gradle-home" PATH="$sandbox/shims:$PATH" WORKSPACE_PRODUCERS="svc1 lib2 lib3" bash scripts/workspace.sh execute "$modules" "$@" 2>&1 )
     exit_code=$?
 }
 
@@ -120,12 +143,39 @@ logged "svc1 update-all 27" && logged "lib2 update-all 27" && logged "lib3 updat
 [ "$(pin)" = "$pin27" ] || fail "the service pins an image on the candidate: $(pin)"
 [ ! -e "$ws/.workspace-run-state/jdk-move" ] || fail "a committed move leaves no backups"
 grep -q 'example/27' "$ws/svc1/gradle/gradle-daemon-jvm.properties" || fail "the daemon file Gradle wrote for the candidate is the one each repo takes"
+grep -qx "lib2 update-all 27 $(home_of 27) -Dorg.gradle.java.installations.auto-detect=false 1" "$sandbox/environments.log" || fail "a recipe runs on the verified install of its repo's JDK version, with detection of other JDKs off: $(cat "$sandbox/environments.log")"
+case "$output" in *"Every listed repo moved from JDK 25 to JDK 27"*) ;; *) fail "the move commits once the module loop finishes: $output" ;; esac
+
+# Before the move commits, each repo's processes run on its own JDK version: a repo not moved yet stays on the current one.
+fresh; echo any > "$ws/lib3/.fail/update-all"; run update build
+grep -qx "lib2 build 25 $(home_of 25) -Dorg.gradle.java.installations.auto-detect=false 1" "$sandbox/environments.log" || fail "the rerun runs on the current JDK version's install: $(cat "$sandbox/environments.log")"
 
 # A candidate Gradle can't write a daemon file for is held back, and the run carries on, with every repo on the current JDK version.
 fresh; touch "$ws/svc1/.fail/updateDaemonJvm"; run update build
 [ "$exit_code" -eq 0 ] && [ "$(daemon_versions)" = "25 25 25 " ] || fail "a candidate that can't be prepared leaves every repo where it is: $exit_code $(daemon_versions)"
-case "$output" in *"Holding back JDK 27: it couldn't be installed, or Gradle couldn't write its daemon file in svc1"*) ;; *) fail "a candidate that can't be prepared is held back: $output" ;; esac
+case "$output" in *"Holding back JDK 27: Gradle couldn't write its daemon file in svc1 (updateDaemonJvm"*) ;; *) fail "a candidate Gradle can't write a daemon file for is held back, naming the step: $output" ;; esac
 [ ! -e "$ws/.workspace-run-state/jdk-move" ] || fail "a candidate that can't be prepared leaves no backups"
+
+# A candidate whose JDK can't be installed is held back, saying so; one whose JDK fails verification stops the run.
+fresh; echo 1 > "$ws/.install-jdk-status"; run update build
+[ "$exit_code" -eq 0 ] && [ "$(daemon_versions)" = "25 25 25 " ] || fail "a candidate that can't be installed leaves every repo where it is: $exit_code"
+case "$output" in *"Holding back JDK 27: its JDK couldn't be installed"*) ;; *) fail "a candidate that can't be installed is held back, saying so: $output" ;; esac
+fresh; echo 3 > "$ws/.install-jdk-status"; run update build
+[ "$exit_code" -ne 0 ] && [ "$(daemon_versions)" = "25 25 25 " ] || fail "a candidate failing verification stops the run: $exit_code"
+case "$output" in *"JDK 27 failed verification"*"no routine hold"*) ;; *) fail "a verification failure says why the run stops: $output" ;; esac
+
+# A repo whose daemon file has uncommitted changes holds the move back.
+fresh; echo "# an edit" >> "$ws/lib2/gradle/gradle-daemon-jvm.properties"; run update build
+[ "$exit_code" -eq 0 ] && [ "$(sed -n 's/^toolchainVersion=//p' "$ws/svc1/gradle/gradle-daemon-jvm.properties")" = 25 ] || fail "an uncommitted daemon file leaves every repo where it is"
+grep -qx '# an edit' "$ws/lib2/gradle/gradle-daemon-jvm.properties" || fail "the uncommitted change stays"
+case "$output" in *"Holding back JDK 27: the daemon file has uncommitted changes in lib2"*) ;; *) fail "an uncommitted daemon file is named: $output" ;; esac
+
+# A second update while one runs refuses, touching nothing; a lock its owner left behind is taken over.
+fresh; mkdir -p "$ws/.workspace-run-state" && ln -s "$$" "$ws/.workspace-run-state/update.lock"; run update build
+[ "$exit_code" -ne 0 ] && ! logged "requirements update " || fail "a second update refuses before anything else"
+case "$output" in *"Another \`just update-workspace\` is running (process $$)"*) ;; *) fail "the running update is named: $output" ;; esac
+rm "$ws/.workspace-run-state/update.lock" && ln -s 999999 "$ws/.workspace-run-state/update.lock"; run update build
+[ "$exit_code" -eq 0 ] && [ ! -e "$ws/.workspace-run-state/update.lock" ] || fail "a lock left by an exited update is taken over, and dropped at the end: $exit_code"
 
 # A run without both an update and a build moves nothing.
 fresh; run update
@@ -146,6 +196,8 @@ grep -qx 'other=kept' "$ws/svc1/gradle.properties" || fail "the rest of gradle.p
 [ "$(cat "$ws/svc1/notes.txt")" = "an uncommitted edit" ] || fail "an unrelated uncommitted edit survives"
 logged "lib2 build 25" && logged "lib3 build 25" || fail "the rerun builds on the current JDK version: $(cat "$log")"
 case "$output" in *"HELD BACK"*"Holding back JDK 27: the build failed on it in lib2"*"jdk 27 YYYY-MM-DD reason"*) ;; *) fail "the summary holds the candidate back, saying how to stop retrying: $output" ;; esac
+case "$output" in *"WARNINGS"*"report-of-lib2-build-on-25"*) ;; *) fail "the warnings summary covers the pass that counts: $output" ;; esac
+case "$output" in *"report-of-lib2-build-on-27"*) fail "the warnings summary drops the failed pass's reports" ;; esac
 [ ! -e "$ws/.workspace-run-state/jdk-move" ] || fail "a put-back move leaves no backups"
 
 # A second failure exits non-zero, with every repo back on the current JDK version.
@@ -153,12 +205,19 @@ fresh; echo any > "$ws/lib2/.fail/build"; run update build
 [ "$exit_code" -ne 0 ] || fail "a second failure fails the run"
 [ "$(daemon_versions)" = "25 25 25 " ] && [ ! -e "$ws/.workspace-run-state/jdk-move" ] || fail "a second failure leaves every repo on the current JDK version: $(daemon_versions)"
 
-# A failed update step, publish or licence audit with the candidate in flight exits, putting back what the move wrote.
+# A failed update step on the candidate, like a failed build, puts every repo back and runs again on the current JDK version, naming the step.
 fresh; echo 27 > "$ws/lib2/.fail/update-all"; run update build
-[ "$exit_code" -ne 0 ] && [ "$(daemon_versions)" = "25 25 25 " ] && [ "$(pin)" = "$pin25" ] || fail "a failed update step puts every repo back: $exit_code $(daemon_versions) $(pin)"
+[ "$exit_code" -eq 0 ] && [ "$(daemon_versions)" = "25 25 25 " ] && [ "$(pin)" = "$pin25" ] || fail "a failed update step puts every repo back and the rerun passes: $exit_code $(daemon_versions) $(pin)"
+case "$output" in *"Holding back JDK 27: the update step failed on it in lib2"*) ;; *) fail "the hold names the update step: $output" ;; esac
+
+# A failed publish or licence audit with the candidate in flight exits, putting back what the move wrote, naming the hold to add, and saying to publish
+# again; so does one in the last repo, after its build, as the move commits only when the module loop finishes.
 fresh; echo 27 > "$ws/lib2/.fail/publish"; run update build publish
 [ "$exit_code" -ne 0 ] && [ "$(daemon_versions)" = "25 25 25 " ] || fail "a failed publish puts every repo back: $exit_code $(daemon_versions)"
-fresh; mkdir -p "$ws/tools" && printf '#!/usr/bin/env bash\nexit 1\n' > "$ws/tools/gradlew" && chmod +x "$ws/tools/gradlew"; run update build license-audit
+case "$output" in *"add \`jdk 27 YYYY-MM-DD reason\`"*"run \`just build-workspace\` to publish them again on JDK 25"*) ;; *) fail "a failed publish names the hold and says to publish again: $output" ;; esac
+fresh; echo 27 > "$ws/lib3/.fail/publish"; run update build publish
+[ "$exit_code" -ne 0 ] && [ "$(daemon_versions)" = "25 25 25 " ] || fail "a failed publish in the last repo puts every repo back: $exit_code $(daemon_versions)"
+fresh; mkdir -p "$ws/tools/gradle" && cp "$ws/lib2/gradle/gradle-daemon-jvm.properties" "$ws/tools/gradle/" && printf '#!/usr/bin/env bash\nexit 1\n' > "$ws/tools/gradlew" && chmod +x "$ws/tools/gradlew"; run update build license-audit
 [ "$exit_code" -ne 0 ] && [ "$(daemon_versions)" = "25 25 25 " ] || fail "a failed licence audit puts every repo back: $exit_code $(daemon_versions)"
 
 # After a kill mid-move, the next update puts back what the move wrote before anything else, and reports it.
@@ -184,11 +243,14 @@ daemon_file="$ws/svc1/gradle/gradle-daemon-jvm.properties"
 original=$(cat "$daemon_file")
 mkdir -p "$jdk_move_dir" && sed 's/25/27/' "$daemon_file" > "$jdk_candidate_daemon_file"
 
-# A file someone changed since the run wrote it is left alone, and reported with what to do.
+# A file someone changed since the run wrote it is left alone, its original kept and named, and reported with what to do.
 move_repo_to_jdk_candidate svc1 && echo "toolchainVersion=26" > "$daemon_file"
 report=$(restore_jdk_move_entries 2>&1)
 [ "$(cat "$daemon_file")" = "toolchainVersion=26" ] || fail "a file changed since the run wrote it is left alone"
-case "$report" in *"gradle/gradle-daemon-jvm.properties in svc1 changed since the update wrote it; left as is. Fix $daemon_file by hand"*) ;; *) fail "a file left alone is reported, saying to fix it by hand: $report" ;; esac
+kept="$ws/.workspace-run-state/jdk-move-originals/svc1/gradle_gradle-daemon-jvm_properties.original"
+case "$report" in *"gradle/gradle-daemon-jvm.properties in svc1 changed since the update wrote it; left as is. Its original is kept in $kept. Fix $daemon_file by hand"*) ;; *) fail "a file left alone is reported, naming its kept original, saying to fix it by hand: $report" ;; esac
+[ "$(cat "$kept")" = "$original" ] || fail "the original of a file left alone is kept"
+printf '%s\n' "$original" > "$daemon_file"
 
 # A file already holding its original needs nothing; a second write in one move still puts back what the repo held before it.
 printf '%s\n' "$original" > "$daemon_file" && mkdir -p "$jdk_move_dir" && sed 's/25/27/' "$daemon_file" > "$jdk_candidate_daemon_file"
@@ -202,12 +264,18 @@ if jdk_move_entries_exist; then fail "a half-written entry doesn't count as a ba
 restore_jdk_move_entries >/dev/null 2>&1
 [ "$(cat "$daemon_file")" = "$original" ] || fail "a half-written entry changes nothing"
 
-# A kill while Gradle writes the candidate's daemon file leaves an entry that puts the repo's file back.
+# A kill while Gradle writes the candidate's daemon file leaves an entry that puts the repo's file back if it names the candidate, and leaves it alone if it
+# names anything else.
 mkdir -p "$jdk_move_dir"
-write_jdk_move_entry svc1 "$daemon_jvm_properties_path" "" "$written_by_gradle" "$daemon_file"
+write_jdk_move_entry svc1 "$daemon_jvm_properties_path" "" "$written_by_gradle:27" "$daemon_file"
 echo "toolchainVersion=27" > "$daemon_file"
 restore_jdk_move_entries >/dev/null 2>&1
-[ "$(cat "$daemon_file")" = "$original" ] || fail "a kill while Gradle writes puts the file back"
+[ "$(cat "$daemon_file")" = "$original" ] || fail "a kill while Gradle writes puts back a file naming the candidate"
+mkdir -p "$jdk_move_dir"
+write_jdk_move_entry svc1 "$daemon_jvm_properties_path" "" "$written_by_gradle:27" "$daemon_file"
+echo "toolchainVersion=26" > "$daemon_file"
+restore_jdk_move_entries >/dev/null 2>&1
+[ "$(cat "$daemon_file")" = "toolchainVersion=26" ] || fail "a kill while Gradle writes leaves alone a file naming something else"
 
 if [ "$failures" -gt 0 ]; then
     echo "jdk-move.sh: $failures check(s) failed" >&2
