@@ -17,7 +17,9 @@
    2. Problem: `neverProcessedOrAcknowledged()` asserts `halted` is false, `handlerInvocations` is 0, and neither the
       message nor the next one was acknowledged. Nothing counts retries or shows the message going through once
       readable, so a processor that stalled after one attempt would pass.
-   3. Status: in progress (branch `processor-retry-tests`, owner approved).
+   3. Status: done (pillar 1.0.77, 31 December 2026): the four cases assert the source's reports (attempt, delay,
+      elapsed, then the end). Left over: the window is now 5 s, so a processor that gave up after a fourth attempt
+      (due at 7 s) would pass; the old 10-minute window would have caught a give-up that halted or acknowledged.
 
 2. **A failed start halts the process: no test**
    1. Test: none. The behaviour is the last line of
@@ -231,4 +233,5 @@
 20. **The User-Agent gate’s tests**
     1. Test: /Users/msollecito/coding/workspace/swissknife/modules/web/client-info/analyzer/src/test/kotlin/sollecitom/libs/swissknife/web/client/info/analyzer/ConcurrentAnalysesTests.kt,
        `ordinary traffic of distinct real User-Agents gets its clients analysed`.
-    2. Moot: the gate is being removed.
+    2. Moot: the gate was removed (swissknife 1.0.114). The remaining concurrency test shows concurrent callers each
+       get their client; Yauaa serialises analyses behind one lock, so it doesn't show analyses running in parallel.
