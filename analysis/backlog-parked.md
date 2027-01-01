@@ -8,7 +8,7 @@ What was done, and what was considered and not done: [REVIEW-GUIDE.md](library-f
 > behaviour unless the change is strictly better. Each item below was already there before that work, or adds a rule of
 > our own, so none is needed to reach the goal. Each says what the problem is, what I'd do, and why, so it can be
 > picked up as it stands. The plan, [README.md](library-feature-adoption/README.md), keeps the items' rows and points
-> here. The last three sections hold items still open from the work itself, which the owner hasn't parked.
+> here. The sections from “User-Agent analyses queue behind one lock” on hold items still open from the work itself, which the owner hasn't parked.
 
 ## K-a: memory held by requests in flight
 
@@ -275,3 +275,27 @@ recorded.
    build instead of a Pulsar registration at run time.
 
 Why they can wait: each improves on code that works today, and none fixes a defect a caller meets now.
+
+## Pulsar: follow-ups from the subscribe-leak fix (swissknife 1.0.117)
+
+Found in the fix's two reviews (1 January 2027). Each is marked as introduced by the fix or already on main; none blocked it.
+
+1. No test drives the window between claiming a creation and `close()` taking it directly; the race tests cover the hand-over and a close after completion. Introduced; low.
+2. A fatal failure while closing a late creation goes to the thread's uncaught-exception handler, logged at ERROR, not to `stop()`'s caller, because `stop()` has usually returned by then. Introduced, by design; low.
+3. A consumer closed twice, a cancelled `stop()` skipping the closes of later topics, and the producer's `stop()` waiting without a limit behind its creation lock. Already on main; low.
+4. `PulsarReadinessCheck.kt:42` still calls `createAsync().await()`, which cancels the creation's future when cancelled, the pattern the fix removed elsewhere. Already on main; low.
+5. A build check refusing `subscribeAsync().await()` and `createAsync().await()` outside `InFlightCreation`, so a new site can't bring the leak back. Proposal.
+6. Closing a consumer's topics in parallel in `stop()`: today they close one after another, each waiting up to the operation timeout for a late creation. Proposal; matters only with many topics still subscribing at stop time.
+7. Naming and consistency nits: `takeOverWithin` against the close wait's name, `TimeSource` injected in one class and not the others, `CancellationException` against `IllegalStateException` for a closed creation, the long chain in `start()`, and test titles against test-style rule 2.
+8. Upstream: suggest Pulsar close what a v5 builder created when its future is cancelled, as it does on failure.
+
+## JDK version: follow-ups from the JDK 27 move
+
+Found in the move's reviews (31 December 2026 to 1 January 2027); low, none done.
+
+1. Anchor the daemon match used before a JDK folder is removed on `<folder>/Contents/Home/bin/java` and Gradle's daemon main class, with negative tests for near-miss processes.
+2. Kotlin compile daemons started on a JDK that cleanup removes are not stopped (Gradle's are).
+3. A takeover guard left by a killed update run must be deleted by hand; the refusal names its path.
+4. A `just stop-gradle-daemons` recipe for the workspace's own daemon registry.
+5. Gradle's auto-provisioned JDKs 21 and 22 in `~/.gradle/jdks` are unused since detection is off for the workspace's builds; the owner decides whether to delete them.
+6. `scripts/test-build-warnings.sh` flakes: the freshness check can drop a report written in the same clock tick, and its bare `[ ]` checks print nothing when they fail. Introduced by the warnings summary; queued as its own fix after the two release-age flags, which change the same scripts.
