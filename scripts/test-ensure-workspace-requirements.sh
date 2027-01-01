@@ -21,7 +21,7 @@ fresh() {
     local served_key="$1" entry repo vendor version
     shift
     rm -rf "$sandbox/workspace" "$sandbox/shims" "$sandbox/home" "$sandbox/served" && mkdir -p "$sandbox/workspace/scripts" "$sandbox/workspace/policy" "$sandbox/shims" "$sandbox/home" "$sandbox/served"
-    cp "$scripts/ensure-workspace-requirements.sh" "$scripts/jdk-version.sh" "$scripts/jdk-installs.sh" "$sandbox/workspace/scripts/"
+    cp "$scripts/ensure-workspace-requirements.sh" "$scripts/jdk-version.sh" "$scripts/jdk-installs.sh" "$scripts/release-age.sh" "$sandbox/workspace/scripts/"
     printf '# the pinned key\n%s\n' "$key" > "$sandbox/workspace/policy/jdk-signing-key.txt"
     modules="workspace"
     for entry in "$@"; do
@@ -237,11 +237,20 @@ run install-jdk 27
 [ "$exit_code" -ne 0 ] && ! installed 27.0.1+1 || fail "an entry with another link installs nothing"
 case "$output" in *"Skipping a malformed Adoptium build entry: jdk-27.0.1+1"*) ;; *) fail "an entry with another link is named: $output" ;; esac
 
-# A build younger than the minimum release age is held back, and the previous patch is installed; so is one whose archive GitHub says was uploaded again
-# lately, whatever Adoptium's time.
+# With no JVM minimum release age, the newest build is installed whatever its age, once GitHub lists its archive.
+fresh "$key" "one|ADOPTIUM|27"
+build jdk-27.0.1+1 30 "$key"; build jdk-27.0.2+3 0 "$key"; publish_builds
+run install
+installed 27.0.2+3 || fail "with no JVM minimum age, the newest build is installed: $output"
+case "$output" in *"Holding back"*|*"Allowing"*) fail "with no JVM minimum age, nothing is held back: $output" ;; esac
+grep -q "api.github.com/repos/adoptium/temurin27-binaries/releases/tags/jdk-27.0.2%2B3" "$sandbox/curl.calls" || fail "GitHub is asked whether the archive is there: $(cat "$sandbox/curl.calls")"
+
+# Under a JVM minimum release age, a build younger than it is held back, and the previous patch is installed; so is one whose archive GitHub says was uploaded
+# again lately, whatever Adoptium's time.
+week=$(( 7 * day ))
 fresh "$key" "one|ADOPTIUM|27"
 build jdk-27.0.1+1 30 "$key"; build jdk-27.0.2+3 2 "$key"; build jdk-27.0.3+1 20 "$key" jdk_tarball 1; publish_builds
-run install
+WORKSPACE_JVM_MINIMUM_RELEASE_AGE_SECONDS=$week run install
 installed 27.0.1+1 || fail "the previous patch is installed: $output"
 if installed 27.0.2+3 || installed 27.0.3+1; then fail "young builds are held back"; fi
 case "$output" in *"Holding back JDK build jdk-27.0.2+3 until "*) ;; *) fail "a young build is reported: $output" ;; esac
@@ -251,43 +260,80 @@ case "$output" in *"Holding back JDK build jdk-27.0.3+1 until "*) ;; *) fail "a 
 fresh "$key" "one|ADOPTIUM|27"
 build jdk-27.0.1+1 30 "$key"; build jdk-27.0.2+3 2 "$key"; publish_builds
 printf 'jdk 27 jdk-27.0.2+3 2999-01-01 the owner moves now\n' > "$sandbox/workspace/policy/release-age-overrides.txt"
-run install
+WORKSPACE_JVM_MINIMUM_RELEASE_AGE_SECONDS=$week run install
 installed 27.0.2+3 || fail "an override installs a young build: $output"
 rm "$sandbox/workspace/policy/release-age-overrides.txt"
-run install
+WORKSPACE_JVM_MINIMUM_RELEASE_AGE_SECONDS=$week run install
 if installed 27.0.1+1; then fail "an older build than the newest installed isn't installed"; fi
 case "$output" in *"Keeping JDK jdk-27.0.2+3"*) ;; *) fail "keeping the newer install is reported: $output" ;; esac
 
-# A build held back for its age (here by GitHub's upload time, Adoptium's being old enough) says how to take it now, and is kept for the update summary when
-# the update asks for it.
+# A build held back for its age (here by GitHub's upload time, Adoptium's being old enough) says until when and how to take it now, and is kept for the update
+# summary when the update asks for it.
 fresh "$key" "one|ADOPTIUM|27"
 build jdk-27.0.1+1 30 "$key"; build jdk-27.0.2+3 20 "$key" jdk_tarball 2; publish_builds
 rm -f "$sandbox/held"
-WORKSPACE_JDK_HELD_LINES_FILE="$sandbox/held" run install
-case "$output" in *"Holding back JDK build jdk-27.0.2+3 until "*"; minimum release age 7 days); to take it now, run \`just update-workspace --skip-jvm-release-age\`"*) ;; *) fail "a build held back for its age says how to take it now: $output" ;; esac
-grep -Eqx 'Holding back JDK build jdk-27\.0\.2\+3 until .*; to take it now, run `just update-workspace --skip-jvm-release-age`' "$sandbox/held" 2>/dev/null \
-    || fail "a build held back is kept for the update summary: $(cat "$sandbox/held" 2>/dev/null)"
+WORKSPACE_JVM_MINIMUM_RELEASE_AGE_SECONDS=$week WORKSPACE_JDK_SUMMARY_LINES_FILE="$sandbox/held" run install
+held_line="Holding back JDK build jdk-27.0.2+3 until $(cd "$scripts" && source ./release-age.sh && release_age_until_time $(( now - 2 * day + week ))) (published $(cd "$scripts" && source ./release-age.sh && release_age_utc_time $(( now - 2 * day ))); minimum release age 7d); to take it now, add --skip-release-age-for=jdk"
+case "$output" in *"$held_line"*) ;; *) fail "a build held back for its age says until when and how to take it now: $output" ;; esac
+grep -qxF "$held_line" "$sandbox/held" 2>/dev/null || fail "a build held back is kept for the update summary: $(cat "$sandbox/held" 2>/dev/null)"
 
-# --skip-jvm-release-age installs the newest build whatever its age, without asking GitHub, whose upload time only decides the age. (It says so for a build
-# Adoptium's time finds young: see the checks below.)
+# The install's own flags, as `just ensure-workspace-requirements --jvm-minimum-release-age=7d --skip-release-age-for=jdk` passes them: the name installs the
+# newest build whatever its age, saying so, and GitHub is still asked whether its archive is there, though its upload time now decides nothing.
 : > "$sandbox/curl.calls"
-WORKSPACE_SKIP_JVM_RELEASE_AGE=1 run install
-installed 27.0.2+3 || fail "the flag installs a young build: $output"
-if grep -q 'api.github.com' "$sandbox/curl.calls"; then fail "the flag asks GitHub nothing: $(cat "$sandbox/curl.calls")"; fi
+rm -f "$sandbox/held"
+WORKSPACE_JDK_SUMMARY_LINES_FILE="$sandbox/held" run install --jvm-minimum-release-age=7d --skip-release-age-for=jdk
+installed 27.0.2+3 || fail "the name installs a young build: $output"
+case "$output" in *"Allowing JDK build jdk-27.0.2+3 before its minimum release age: --skip-release-age-for=jdk"*) ;; *) fail "a build the name lets in is reported: $output" ;; esac
+grep -qx "Allowing JDK build jdk-27.0.2+3 before its minimum release age: --skip-release-age-for=jdk" "$sandbox/held" 2>/dev/null || fail "a build the name lets in is kept for the update summary"
+grep -q 'api.github.com' "$sandbox/curl.calls" || fail "the name still asks GitHub whether the archive is there: $(cat "$sandbox/curl.calls")"
+# A build whose upload time GitHub doesn't give is taken by the name too; without it, it's held back, saying how to take it now.
+fresh "$key" "one|ADOPTIUM|27"
+build jdk-27.0.1+1 30 "$key"; build jdk-27.0.2+3 20 "$key"; publish_builds
+jq '.assets[0].updated_at = null' "$sandbox/served/$(asset_of jdk-27.0.2+3).release.json" > "$sandbox/release.json" && mv "$sandbox/release.json" "$sandbox/served/$(asset_of jdk-27.0.2+3).release.json"
+run install --jvm-minimum-release-age=7d
+! installed 27.0.2+3 || fail "a build of unknown upload time is held back"
+case "$output" in *"Holding back JDK build jdk-27.0.2+3: its age is unknown (GitHub doesn't say when its archive was uploaded), so its 7d minimum release age can't be checked; to take it now, add --skip-release-age-for=jdk"*) ;; *) fail "a build of unknown upload time says how to take it now: $output" ;; esac
+run install --jvm-minimum-release-age=7d --skip-release-age-for=jdk
+installed 27.0.2+3 || fail "the name takes a build of unknown upload time: $output"
+# Whatever the age and the names, a build whose archive GitHub doesn't list is held back, with no word of the name, which couldn't take it; and GitHub out of
+# reach keeps carrying on with the installed build, as without the name.
+for jvm_flags in "" "--jvm-minimum-release-age=7d --skip-release-age-for=jdk"; do
+    fresh "$key" "one|ADOPTIUM|27"
+    build jdk-27.0.1+1 30 "$key"; publish_builds
+    run install
+    build jdk-27.0.2+3 2 "$key"; publish_builds
+    echo '{"assets":[]}' > "$sandbox/served/$(asset_of jdk-27.0.2+3).release.json"
+    run install $jvm_flags
+    ! installed 27.0.2+3 || fail "a build whose archive GitHub doesn't list isn't installed ($jvm_flags)"
+    case "$output" in *"Holding back JDK build jdk-27.0.2+3: GitHub doesn't list its archive"*) ;; *) fail "a build whose archive GitHub doesn't list is held back ($jvm_flags): $output" ;; esac
+    case "$output" in *"to take it now"*|*"Allowing"*) fail "a build whose archive GitHub doesn't list says nothing of the name ($jvm_flags): $output" ;; esac
+    sed -i '' '/api.github.com/d' "$sandbox/routes"
+    run install $jvm_flags
+    [ "$exit_code" -eq 0 ] && ! installed 27.0.2+3 || fail "an unreadable GitHub carries on with the installed build ($jvm_flags): $exit_code $output"
+    case "$output" in *"GitHub can't be read, so when the archive of JDK build jdk-27.0.2+3 was uploaded is unknown"*) ;; *) fail "an unreadable GitHub is reported ($jvm_flags): $output" ;; esac
+done
+# The install refuses, before it touches anything, a name it doesn't install and flags it doesn't take.
+fresh "$key" "one|ADOPTIUM|27"
+build jdk-27.0.1+1 30 "$key"; publish_builds
+run install --jvm-minimum-release-age=7d --skip-release-age-for=eclipse-temurin
+[ "$exit_code" -ne 0 ] && ! installed 27.0.1+1 && [ ! -s "$sandbox/brew.calls" ] || fail "a name the install doesn't install stops it first: $exit_code $output"
+case "$output" in *"--skip-release-age-for: this command installs only JDK builds, named jdk, not 'eclipse-temurin'"*) ;; *) fail "the name is refused, saying why: $output" ;; esac
+run update-java --minimum-release-age=7d
+[ "$exit_code" -ne 0 ] && ! installed 27.0.1+1 || fail "a flag the install doesn't take stops it first"
 
-# The flag lifts the age only: a young build it lets past the age with a bad signature, or not matching its pinned SHA-256, still fails verification and
+# The name lifts the age only: a young build it lets past the age with a bad signature, or not matching its pinned SHA-256, still fails verification and
 # installs nothing.
 fresh "$key" "one|ADOPTIUM|27"
 build jdk-27.0.2+3 2 "$other_key"; publish_builds
-WORKSPACE_SKIP_JVM_RELEASE_AGE=1 run install-jdk 27
-[ "$exit_code" -eq 3 ] && ! installed 27.0.2+3 || fail "the flag doesn't lift the signature check: $exit_code $output"
-case "$output" in *"Allowing JDK build jdk-27.0.2+3 before its minimum release age: --skip-jvm-release-age"*"doesn't verify against the pinned JDK signing key"*) ;; *) fail "the signature fails a build the flag let past the age: $output" ;; esac
+WORKSPACE_JVM_MINIMUM_RELEASE_AGE_SECONDS=$week WORKSPACE_SKIP_RELEASE_AGE_FOR=jdk run install-jdk 27
+[ "$exit_code" -eq 3 ] && ! installed 27.0.2+3 || fail "the name doesn't lift the signature check: $exit_code $output"
+case "$output" in *"Allowing JDK build jdk-27.0.2+3 before its minimum release age: --skip-release-age-for=jdk"*"doesn't verify against the pinned JDK signing key"*) ;; *) fail "the signature fails a build the name let past the age: $output" ;; esac
 fresh "$key" "one|ADOPTIUM|27"
 build jdk-27.0.2+3 2 "$key"; publish_builds
 printf '%s %s\n' "$(asset_of jdk-27.0.2+3)" "$(printf '0%.0s' {1..64})" > "$sandbox/workspace/policy/jdk-build-checksums.txt"
-WORKSPACE_SKIP_JVM_RELEASE_AGE=1 run install-jdk 27
-[ "$exit_code" -eq 3 ] && ! installed 27.0.2+3 || fail "the flag doesn't lift a pinned SHA-256: $exit_code $output"
-case "$output" in *"Allowing JDK build jdk-27.0.2+3 before its minimum release age: --skip-jvm-release-age"*"doesn't match the SHA-256 pinned for it"*) ;; *) fail "the pinned SHA-256 fails a build the flag let past the age: $output" ;; esac
+WORKSPACE_JVM_MINIMUM_RELEASE_AGE_SECONDS=$week WORKSPACE_SKIP_RELEASE_AGE_FOR=jdk run install-jdk 27
+[ "$exit_code" -eq 3 ] && ! installed 27.0.2+3 || fail "the name doesn't lift a pinned SHA-256: $exit_code $output"
+case "$output" in *"Allowing JDK build jdk-27.0.2+3 before its minimum release age: --skip-release-age-for=jdk"*"doesn't match the SHA-256 pinned for it"*) ;; *) fail "the pinned SHA-256 fails a build the name let past the age: $output" ;; esac
 
 # A folder left where an install goes, with no marker (an interrupted install, say), is moved aside, and the install goes ahead.
 fresh "$key" "one|ADOPTIUM|27"

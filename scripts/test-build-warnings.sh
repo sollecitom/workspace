@@ -202,7 +202,7 @@ done
 
 # A pipeline run makes the kept reports' directory, hands it to the recipes, prints the box last and removes the directory.
 mkdir -p "$sandbox/workspace/scripts" "$sandbox/workspace/child/build/reports/problems" "$sandbox/workspace/tmp"
-cp "$scripts/workspace.sh" "$scripts/jdk-version.sh" "$scripts/jdk-installs.sh" "$scripts/jdk-move.sh" "$scripts/build-warnings.sh" "$sandbox/workspace/scripts/"
+cp "$scripts/workspace.sh" "$scripts/jdk-version.sh" "$scripts/jdk-installs.sh" "$scripts/jdk-move.sh" "$scripts/release-age.sh" "$scripts/build-warnings.sh" "$sandbox/workspace/scripts/"
 printf '#!/usr/bin/env bash\nexit 0\n' > "$sandbox/workspace/scripts/ensure-workspace-requirements.sh"
 write_problems_report first "$(kotlin_warning DEPRECATION "$sandbox/workspace/child/D.kt" 9 "'fun d()' is deprecated." ':compileKotlin')"
 write_problems_report second "$(gradle_warning Deprecation 'Deprecated in the second invocation.' ':second')"

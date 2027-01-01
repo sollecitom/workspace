@@ -20,6 +20,22 @@ readonly jdk_signing_key_server="https://keyserver.ubuntu.com/pks/lookup"
 readonly jdk_verification_failed=3
 readonly jdk_source_unreachable=4
 
+# Reads the flags of a command that installs the JDK version (release-age.sh): --jvm-minimum-release-age, and --skip-release-age-for, whose one name that can
+# apply is jdk, so any other is refused before anything runs. Sets the release-age variables the install reads, overwriting any value inherited.
+parse_jdk_install_flags() {
+    local unknown
+
+    release_age_parse_flags "--jvm-minimum-release-age --skip-release-age-for" "$@" || exit 1
+    unknown=$(printf '%s\n' "$jdk_release_age_name" | release_age_unknown_names)
+    if [ -n "$unknown" ]; then
+        echo "--skip-release-age-for: this command installs only JDK builds, named $jdk_release_age_name, not $(printf "'%s'\n" $unknown | paste -sd, - | sed 's/,/, /g')" >&2
+        exit 1
+    fi
+    export WORKSPACE_MINIMUM_RELEASE_AGE_SECONDS=0
+    export WORKSPACE_JVM_MINIMUM_RELEASE_AGE_SECONDS="$release_age_flag_jvm_minimum_seconds"
+    export WORKSPACE_SKIP_RELEASE_AGE_FOR="$release_age_flag_names"
+}
+
 # Where macOS looks for a user's JDKs; /usr/libexec/java_home finds them there.
 jdk_installs_dir() { printf '%s\n' "$HOME/Library/Java/JavaVirtualMachines"; }
 
@@ -134,8 +150,8 @@ jdk_is_release() {
         && [ "$(jdk_release_file_value "$home" OS_ARCH)" = "$architecture" ]
 }
 
-# When GitHub says the release's archive was uploaded, in epoch seconds; nothing when the release it reads doesn't say. Returns 4 when GitHub can't be read
-# (offline, or over its limit on requests). An archive uploaded again restarts its age.
+# When GitHub says the release's archive was uploaded, in epoch seconds; "unknown" when the release lists the archive without a readable time; nothing when it
+# doesn't list the archive. Returns 4 when GitHub can't be read (offline, or over its limit on requests). An archive uploaded again restarts its age.
 github_asset_published_epoch() {
     local major="$1"
     local release="$2"
@@ -146,7 +162,7 @@ github_asset_published_epoch() {
     response=$("${https_only_curl[@]}" "https://api.github.com/repos/adoptium/temurin$major-binaries/releases/tags/$tag" 2>/dev/null) \
         || return "$jdk_source_unreachable"
     printf '%s\n' "$response" \
-        | jq -r --arg asset "$asset" '[.assets[]? | select(.name == $asset) | .updated_at | try (fromdateiso8601 | floor | tostring) catch empty] | first // empty' \
+        | jq -r --arg asset "$asset" '[.assets[]? | select(.name == $asset)] | if length == 0 then empty else (first | .updated_at | try (fromdateiso8601 | floor | tostring) catch "unknown") end' \
             2>/dev/null || return "$jdk_source_unreachable"
 }
 
@@ -227,7 +243,7 @@ with_workspace_jdk() {
     env "${environment[@]}" "$@"
 }
 
-# Installs the newest build of a JDK major that is old enough (or allowed by an override), unless the workspace already installed it or a newer build. Reports
+# Installs the newest build of a JDK major that is old enough (or allowed by an override or this run's --skip-release-age-for=jdk), unless the workspace already installed it or a newer build. Reports
 # each newer build held back. One install runs at a time.
 install_workspace_jdk() {
     local major="$1"
@@ -264,49 +280,58 @@ choose_and_install_jdk_build() {
     install_verified_jdk_release "$major" "$release" "$link" "$signature_link" "$fingerprint"
 }
 
-# The newest build that may be installed, as "release link signature-link": old enough by both Adoptium's time and GitHub's upload time of its archive (the
-# later counts), or allowed by an override or this run's --skip-jvm-release-age. A build no newer than the newest the workspace installed is never installed,
-# so GitHub isn't asked about it, and nor is it when the flag lifts the age, the one thing GitHub's time decides. Reports each newer build held back
-# (report_held_jdk_build); returns 4 when GitHub can't be read about a build that would be installed.
+# The newest build that may be installed, as "release link signature-link": one whose archive GitHub lists, and, under a JVM minimum release age, old enough by
+# both Adoptium's time and GitHub's upload time of its archive (the later counts), or allowed by an override or this run's --skip-release-age-for=jdk. A build no
+# newer than the newest the workspace installed is never installed, so GitHub isn't asked about it. The name lifts the age only: a build whose archive GitHub
+# doesn't list is held back whatever the names. Reports each newer build held back (report_jdk_summary_line); returns 4 when GitHub can't be read about a build
+# that would be installed.
 adoptable_jdk_build() {
     local major="$1"
     local builds="$2"
-    local release published link signature_link uploaded age_hold status newest
+    local release published link signature_link uploaded age_hold status newest minimum adoptium_old_enough taken_by_name
 
+    minimum=$(release_age_jvm_minimum_seconds) || return 1
     newest=$(installed_jdk_releases "$major" | tail -n 1)
     while read -r release published link signature_link; do
         [ -n "$release" ] || continue
         age_hold=$(jdk_release_age_hold "$major" "$release" "$published") && status=0 || status=$?
         [ "$status" -ne 2 ] || return 1
+        taken_by_name=0
+        if [ "$status" -eq 3 ]; then status=0; taken_by_name=1; fi
         if [ "$status" -eq 0 ] && [ -n "$newest" ] && [ "$(printf '%s\n%s\n' "$release" "$newest" | sort -V | tail -n 1)" = "$newest" ]; then
             printf '%s %s %s\n' "$release" "$link" "$signature_link"
             return 0
         fi
-        if [ "$status" -eq 0 ] && ! jvm_release_age_skipped; then
+        if [ "$status" -eq 0 ]; then
             if ! uploaded=$(github_asset_published_epoch "$major" "$release" "${link##*/}"); then
                 echo "GitHub can't be read, so when the archive of JDK build $release was uploaded is unknown" >&2
                 return "$jdk_source_unreachable"
             fi
-            if ! [[ "$uploaded" =~ ^[0-9]+$ ]]; then
-                report_held_jdk_build "Holding back JDK build $release (GitHub doesn't say when its archive was uploaded, so its age is unknown); $jvm_release_age_hint"
+            if [ -z "$uploaded" ]; then
+                report_jdk_summary_line "Holding back JDK build $release: GitHub doesn't list its archive"
                 continue
             fi
-            [ "$uploaded" -le "$published" ] || published="$uploaded"
-            age_hold=$(jdk_release_age_hold "$major" "$release" "$published") && status=0 || status=$?
-            [ "$status" -ne 2 ] || return 1
+            adoptium_old_enough=0
+            [ $(( published + minimum )) -gt "$(date -u +%s)" ] || adoptium_old_enough=1
+            if [ "$minimum" -gt 0 ] && ! [[ "$uploaded" =~ ^[0-9]+$ ]]; then
+                if ! release_age_skipped_for "$jdk_release_age_name"; then
+                    report_jdk_summary_line "Holding back JDK build $release: $(release_age_unknown_clause "GitHub doesn't say when its archive was uploaded" "$minimum" "$jdk_release_age_name")"
+                    continue
+                fi
+                taken_by_name=1
+            elif [ "$minimum" -gt 0 ] && [ "$adoptium_old_enough" -eq 1 ] && [ "$uploaded" -gt "$published" ]; then
+                age_hold=$(jdk_release_age_hold "$major" "$release" "$uploaded") && status=0 || status=$?
+                [ "$status" -ne 2 ] || return 1
+                if [ "$status" -eq 3 ]; then status=0; taken_by_name=1; fi
+            fi
         fi
         if [ "$status" -eq 0 ]; then
+            [ "$taken_by_name" -eq 0 ] || report_jdk_summary_line "$(release_age_allowing_line "JDK build $release" "$jdk_release_age_name")"
             printf '%s %s %s\n' "$release" "$link" "$signature_link"
             return 0
         fi
-        report_held_jdk_build "Holding back JDK build $release $age_hold"
+        report_jdk_summary_line "Holding back JDK build $release $age_hold"
     done <<< "$builds"
-}
-
-# Prints a line holding back a JDK build and, when the update asks for them through WORKSPACE_JDK_HELD_LINES_FILE, adds it to that file for its summary.
-report_held_jdk_build() {
-    echo "$1" >&2
-    [ -z "${WORKSPACE_JDK_HELD_LINES_FILE:-}" ] || printf '%s\n' "$1" >> "$WORKSPACE_JDK_HELD_LINES_FILE"
 }
 
 install_verified_jdk_release() {

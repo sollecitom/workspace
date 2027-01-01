@@ -84,12 +84,14 @@ repos() {
     modules="workspace $(cd "$workspace_root" && ls -d repo* | tr '\n' ' ')"
 }
 
-# The stubs: Adoptium's majors, each major's first GA build published this many days ago, and the services' image checks.
+# The stubs: Adoptium's majors, each major's first GA build published this many days ago, and the services' image checks: a tag, and a digest it may pin.
 available="28 27 26 25"
 first_ga_age_days=100
 image_hold_for=""
+image_tag_hold_for=""
 adoptium_available_majors() { printf '%s\n' $available; }
 adoptium_jdk_builds() { printf 'jdk-%s+35 %s https://github.com/adoptium/temurin%s-binaries/releases/download/x/a.tar.gz https://github.com/adoptium/temurin%s-binaries/releases/download/x/a.tar.gz.sig\n' "$1" "$(( now - first_ga_age_days * day ))" "$1" "$1"; }
+jdk_candidate_image_tag_hold() { if [ "$2" = "$image_tag_hold_for" ]; then echo "Docker Hub has no example:$2-jre image for $1"; fi; }
 jdk_candidate_image_hold() { if [ "$2" = "$image_hold_for" ]; then echo "$1 has no example:$2-jre digest it may pin yet"; fi; }
 
 # Picks the candidate from JDK 25, capturing it and the lines held back.
@@ -110,14 +112,38 @@ choose
 [ "$chosen" = 27 ] || fail "the candidate is the highest major within the cap: '$chosen'"
 [ "$jdk_held_lines" = "Holding back JDK 28: Gradle 9.9.4 lists Java up to 27 for running Gradle" ] || fail "a major above the cap is held back: $jdk_held_lines"
 
-# A major whose first GA build is younger than the minimum release age is held back, and the next one down is the candidate.
+# With no JVM minimum release age, a major whose first GA build came out today moves, its age never looked at.
+first_ga_age_days=0
+available="27 25"
+choose
+[ "$chosen" = 27 ] || fail "with no JVM minimum age, a new major moves: '$chosen' ($jdk_held_lines)"
+
+# Under a JVM minimum release age, a major whose first GA build is younger is held back, saying until when and how to take it now, and the next one down is
+# the candidate.
+export WORKSPACE_JVM_MINIMUM_RELEASE_AGE_SECONDS=$(( 7 * day ))
 first_ga_age_days=3
 available="27 26 25"
 choose
 case "$jdk_held_lines" in "Holding back JDK 27: its first GA build, jdk-27+35, is too young: until "*) ;; *) fail "a young major is held back: $jdk_held_lines" ;; esac
 case "$jdk_held_lines" in *"Holding back JDK 26: its first GA build, jdk-26+35, is too young"*) ;; *) fail "every young major is held back: $jdk_held_lines" ;; esac
-case "$(printf '%s\n' "$jdk_held_lines" | head -n 1)" in *"; minimum release age 7 days); to take it now, run \`just update-workspace --skip-jvm-release-age\`") ;; *) fail "a major held back for its age ends saying how to take it now: $jdk_held_lines" ;; esac
+[ "$(printf '%s\n' "$jdk_held_lines" | head -n 1)" = "Holding back JDK 27: its first GA build, jdk-27+35, is too young: until $(release_age_until_time $(( now - 3 * day + 7 * day ))) (published $(release_age_utc_time $(( now - 3 * day ))); minimum release age 7d); to take it now, add --skip-release-age-for=jdk" ] \
+    || fail "a major held back for its age ends saying how to take it now: $jdk_held_lines"
 [ -z "$chosen" ] || fail "no major old enough leaves no candidate: '$chosen'"
+
+# A major with no image tag for a service is held back for that, with no word of the name, which couldn't move it: the tag is checked before the age.
+available="27 25"
+image_tag_hold_for=27
+allowed=$(jdk_held_lines=""; WORKSPACE_SKIP_RELEASE_AGE_FOR=jdk choose_jdk_candidate "$modules" 25 2>&1 >/dev/null)
+choose
+[ "$jdk_held_lines" = "Holding back JDK 27: Docker Hub has no example:27-jre image for repo1" ] || fail "a major with no image tag is held back for it, before its age: $jdk_held_lines"
+case "$allowed" in *"Allowing"*) fail "a major with no image tag lets no build in early: $allowed" ;; esac
+image_tag_hold_for=""
+# Nor does a major a service has no digest for yet: the name lets a build in only once the major is the candidate.
+image_hold_for=27
+rm -f "$sandbox/summary-lines"
+WORKSPACE_SKIP_RELEASE_AGE_FOR=jdk WORKSPACE_JDK_SUMMARY_LINES_FILE="$sandbox/summary-lines" choose
+[ -z "$chosen" ] && [ ! -s "$sandbox/summary-lines" ] || fail "a major held back for its image reports no build let in early: '$chosen' $(cat "$sandbox/summary-lines" 2>/dev/null)"
+image_hold_for=""
 
 # An unexpired override of a young first GA build lets its major move; an expired one doesn't.
 available="27 25"
@@ -131,25 +157,27 @@ printf 'jdk 27 not-a-release 2999-01-01 reason\n' > "$jdk_release_age_overrides_
 if choose_jdk_candidate "$modules" 25 2>/dev/null; then fail "a malformed override fails the run"; fi
 rm "$jdk_release_age_overrides_file"
 
-# --skip-jvm-release-age lets a young first GA build's major move, saying so, and lifts nothing but the age: Gradle's cap and a hold still hold their majors
-# back, with no word of the flag, which wouldn't help them.
+# --skip-release-age-for=jdk lets a young first GA build's major move, saying so, also through the file the update keeps its summary's JDK lines in, and lifts
+# nothing but the age: Gradle's cap and a hold still hold their majors back, with no word of the name, which wouldn't help them.
 available="28 27 25"
-allowed=$(jdk_held_lines=""; WORKSPACE_SKIP_JVM_RELEASE_AGE=1 choose_jdk_candidate "$modules" 25 2>&1 >/dev/null)
-WORKSPACE_SKIP_JVM_RELEASE_AGE=1 choose
-[ "$chosen" = 27 ] || fail "the flag lets a young major move: '$chosen' ($jdk_held_lines)"
-case "$allowed" in *"Allowing JDK build jdk-27+35 before its minimum release age: --skip-jvm-release-age"*) ;; *) fail "a major the flag lets move is reported: $allowed" ;; esac
-[ "$jdk_held_lines" = "Holding back JDK 28: Gradle 9.9.4 lists Java up to 27 for running Gradle" ] || fail "the flag doesn't lift Gradle's cap: $jdk_held_lines"
+allowed=$(jdk_held_lines=""; WORKSPACE_SKIP_RELEASE_AGE_FOR=jdk WORKSPACE_JDK_SUMMARY_LINES_FILE="$sandbox/summary-lines" choose_jdk_candidate "$modules" 25 2>&1 >/dev/null)
+WORKSPACE_SKIP_RELEASE_AGE_FOR=jdk choose
+[ "$chosen" = 27 ] || fail "the name lets a young major move: '$chosen' ($jdk_held_lines)"
+case "$allowed" in *"Allowing JDK build jdk-27+35 before its minimum release age: --skip-release-age-for=jdk"*) ;; *) fail "a major the name lets move is reported: $allowed" ;; esac
+grep -qx 'Allowing JDK build jdk-27+35 before its minimum release age: --skip-release-age-for=jdk' "$sandbox/summary-lines" || fail "a major the name lets move reaches the update summary"
+[ "$jdk_held_lines" = "Holding back JDK 28: Gradle 9.9.4 lists Java up to 27 for running Gradle" ] || fail "the name doesn't lift Gradle's cap: $jdk_held_lines"
 printf 'jdk 27 2999-01-01 Jib fails on 27\n' > "$jdk_holds_file"
-WORKSPACE_SKIP_JVM_RELEASE_AGE=1 choose
-[ -z "$chosen" ] || fail "the flag doesn't lift a hold: '$chosen'"
-case "$jdk_held_lines" in *"Holding back JDK 27: held until 2999-01-01 (Jib fails on 27) in "*) ;; *) fail "a major held with the flag names the hold: $jdk_held_lines" ;; esac
-case "$jdk_held_lines" in *"to take it now"*) fail "a line held back for anything but the age doesn't suggest the flag: $jdk_held_lines" ;; esac
+WORKSPACE_SKIP_RELEASE_AGE_FOR=jdk choose
+[ -z "$chosen" ] || fail "the name doesn't lift a hold: '$chosen'"
+case "$jdk_held_lines" in *"Holding back JDK 27: held until 2999-01-01 (Jib fails on 27) in "*) ;; *) fail "a major held with the name names the hold: $jdk_held_lines" ;; esac
+case "$jdk_held_lines" in *"to take it now"*) fail "a line held back for anything but the age doesn't suggest the name: $jdk_held_lines" ;; esac
 rm "$jdk_holds_file"
 printf 'jdk 27 not-a-release 2999-01-01 reason\n' > "$jdk_release_age_overrides_file"
-if WORKSPACE_SKIP_JVM_RELEASE_AGE=1 choose_jdk_candidate "$modules" 25 2>/dev/null; then fail "a malformed override fails the run with the flag too"; fi
+if WORKSPACE_SKIP_RELEASE_AGE_FOR=jdk choose_jdk_candidate "$modules" 25 2>/dev/null; then fail "a malformed override fails the run with the name too"; fi
 rm "$jdk_release_age_overrides_file"
-WORKSPACE_SKIP_JVM_RELEASE_AGE=true choose
-[ -z "$chosen" ] || fail "only the value the justfile sets lifts the age: '$chosen'"
+WORKSPACE_SKIP_RELEASE_AGE_FOR=eclipse-temurin,gradle choose
+[ -z "$chosen" ] || fail "only the name jdk lifts a JDK build's age: '$chosen'"
+WORKSPACE_JVM_MINIMUM_RELEASE_AGE_SECONDS=7d choose_jdk_candidate "$modules" 25 2>/dev/null && fail "a JVM minimum age that isn't whole seconds fails the run"
 first_ga_age_days=100
 
 # A malformed jdk line in either policy file fails the run before anything is picked, whichever major it names, even when no newer major is looked at.

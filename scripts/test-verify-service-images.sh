@@ -13,7 +13,7 @@ fail() { echo "FAILED: $1" >&2; failures=$(( failures + 1 )); }
 # A service on the given JDK version, pinning the given image, whose Gradle records that it ran.
 service() {
     rm -rf "$sandbox/workspace" "$sandbox/shims" && mkdir -p "$sandbox/workspace/scripts" "$sandbox/workspace/service/gradle" "$sandbox/shims"
-    cp "$scripts/verify-service-images.sh" "$scripts/jdk-version.sh" "$sandbox/workspace/scripts/"
+    cp "$scripts/verify-service-images.sh" "$scripts/jdk-version.sh" "$scripts/release-age.sh" "$sandbox/workspace/scripts/"
     printf '#!/usr/bin/env bash\nexit 0\n' > "$sandbox/workspace/scripts/build-warnings.sh"
     printf 'toolchainVendor=ADOPTIUM\ntoolchainVersion=%s\n' "$1" > "$sandbox/workspace/service/gradle/gradle-daemon-jvm.properties"
     printf 'dockerBaseImageParam=%s\n' "$2" > "$sandbox/workspace/service/gradle.properties"

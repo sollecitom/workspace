@@ -37,12 +37,12 @@ Published internal versions are discovered locally through `mavenLocal()`. Works
 - `just pull-workspace`: pull, build, publish, cleanup
 - `just update-workspace`: update, build, publish, license audit, cleanup
 - all three accept `--no-cache`, which swaps `build` for `rebuild`
-- `update-workspace` also accepts `--skip-jvm-release-age`, which takes JDK builds and Java base image digests younger than the seven-day minimum release age, for that run only, and lifts nothing else (README.md, “Update Everything”); standing exceptions stay in `policy/release-age-overrides.txt`
+- `update-workspace` also accepts `--minimum-release-age=<duration>` (libraries, plugins, Gradle, container images) and `--jvm-minimum-release-age=<duration>` (JDK builds, Java base image digests), both none by default, and `--skip-release-age-for=<name>[,<name>…]`, which takes the named releases now, for that run only, and lifts nothing but the age (README.md, “Update Everything”); the recipes that install a JDK take the JVM ones; standing exceptions for JDK builds and Java images stay in `policy/release-age-overrides.txt`. workspace.sh reads the flags (`scripts/release-age.sh`) and exports them to every step as `WORKSPACE_MINIMUM_RELEASE_AGE_SECONDS`, `WORKSPACE_JVM_MINIMUM_RELEASE_AGE_SECONDS` and `WORKSPACE_SKIP_RELEASE_AGE_FOR`, which the justfile exports empty so a shell value never reaches a workspace flow
 - `just execute ...`: explicit workspace pipelines such as `just execute pull update build publish cleanup`
 
 Workflow invariants:
 
-- `just execute ...` is the source of truth for composed workspace flows
+- every composed workspace flow runs through workspace.sh's one pipeline: `just execute ...` with explicit steps, `just update-workspace` with its own
 - workspace flows run sequentially in dependency order across all repos
 - each repo still executes its own requested steps in order
 - internal-only flows use `update-internal`; full flows use `update`
@@ -132,7 +132,7 @@ Conventions are registered as proper Gradle plugins with IDs:
 
 | Plugin ID | What it does |
 |-----------|-------------|
-| `sollecitom.dependency-update-conventions` | Version catalog updates via littlerobots (PREFER_STABLE), adopting only releases their repository has published for at least `versionCatalog.minimumReleaseAge` (seven days by default); internal modules are exempt |
+| `sollecitom.dependency-update-conventions` | Version catalog updates via littlerobots (PREFER_STABLE), adopting only releases their repository has published for the workspace update's minimum release age, if it sets one (`ReleaseAgePolicy`), unless `--skip-release-age-for` names them; internal modules are exempt |
 | `sollecitom.minimum-dependency-version-conventions` | Enforce minimum versions for vulnerable dependencies |
 | `sollecitom.platform-alignment-conventions` | `check` fails when a module a platform (BOM) in a classpath manages resolves to another version, unless a required minimum raised it or another platform names that version (so where two platforms partly overlap, the losing one's family can split unreported) |
 | `sollecitom.test-conventions` | JUnit 5, parallel execution, test reporting |
@@ -159,9 +159,9 @@ Every setting a service reads while it runs is typed, durations carry their unit
 Docker images built by Jib are scanned for vulnerabilities using Trivy (via Testcontainers). The `securityScan` task runs after `jibDockerBuild` in element-service-example and modulith-example.
 
 - Trivy version and container image versions are managed in `swissknife/container-versions.properties`
-- Update with `just update-container-versions` in swissknife, which adopts a tag only once Docker Hub has carried it for seven days. Every image there is pinned by digest beside its version in the module that runs it; a digest Docker Hub pushes again for the same tag is pinned once it is seven days old, and the current pin stays until then; a tag pushed again at least weekly therefore keeps its old pin, which fails safe
+- Update with `just update-container-versions` in swissknife, which adopts a tag only once Docker Hub has carried it for the workspace update's minimum release age, if it sets one. Every image there is pinned by digest beside its version in the module that runs it; under a minimum release age, a digest Docker Hub pushes again for the same tag is pinned once it is that old, and the current pin stays until then, so a tag pushed again more often keeps its old pin, which fails safe; with none, the new digest is pinned on the next run
 - Each image verification scans a fresh read-only Docker export and checks its ID against the Jib build. The default Trivy image is digest-pinned in Swissknife. Each accepted CVE in `.trivyignore` needs a reason. Cleanup requires current reports from every scan project in the service repository.
-- The service recipes use digest-pinned Temurin JRE images on UBI 10 Minimal, whose major is the repo's JDK version in `gradle/gradle-daemon-jvm.properties`: the update pins `<JDK version>-jre-ubi10-minimal`, and `verify-service-images.sh` refuses a pin on any other major. The `jre-ubi10-minimal` variant avoids the vulnerable Pebble binary in the December 2026 Ubuntu images. Each service repo's `base-image-digests.txt` records every digest seen for its tag, with when Docker Hub first carried it; the update pins the newest digest carried for at least seven days, or one that an unexpired line in `policy/release-age-overrides.txt` allows, and keeps the current pin when none qualifies. The runner restores the original pin if an update or a build fails. `just update-workspace` moves the JDK version forward, repo by repo before each update step, within the cap of Gradle's own Java compatibility table, and puts back only what the move wrote if a build fails (README.md, “Update Everything”).
+- The service recipes use digest-pinned Temurin JRE images on UBI 10 Minimal, whose major is the repo's JDK version in `gradle/gradle-daemon-jvm.properties`: the update pins `<JDK version>-jre-ubi10-minimal`, and `verify-service-images.sh` refuses a pin on any other major. The `jre-ubi10-minimal` variant avoids the vulnerable Pebble binary in the December 2026 Ubuntu images. Each service repo's `base-image-digests.txt` records every digest seen for its tag, with when Docker Hub first carried it; the update pins the newest digest carried for the run's JVM minimum release age (none by default), or one that `--skip-release-age-for=<repository>` or an unexpired line in `policy/release-age-overrides.txt` allows, and keeps the current pin when none qualifies. The runner restores the original pin if an update or a build fails. `just update-workspace` moves the JDK version forward, repo by repo before each update step, within the cap of Gradle's own Java compatibility table, and puts back only what the move wrote if a build fails (README.md, “Update Everything”).
 - Repo-local container image updates can contribute extra per-repo summary lines through the workspace event-file contract; today only `swissknife` uses that path
 
 ## License Audit

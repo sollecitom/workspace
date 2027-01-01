@@ -11,15 +11,12 @@ readonly jdk_vendor="ADOPTIUM"
 jdk_move_dir="$workspace_root/.workspace-run-state/jdk-move"
 jdk_holds_file="$workspace_root/policy/version-holds.txt"
 jdk_release_age_overrides_file="$workspace_root/policy/release-age-overrides.txt"
-# A JDK build is adopted only once Adoptium has published it this long, as for every other release the update adopts. The one place this rule is applied is
-# jdk_release_age_hold.
-readonly minimum_jdk_release_age_days=7
-# `just update-workspace --skip-jvm-release-age` lifts the minimum release age of JDK builds (jdk_release_age_hold) and of Java base image digests
-# (adoptable_image_reference in workspace.sh) for that one run, through WORKSPACE_SKIP_JVM_RELEASE_AGE=1, which the justfile sets only then. It lifts the age
-# only: signatures, checksums, holds, Gradle's Java cap and every other check still apply. A line holding back a JDK build or a Java image for its age alone
-# ends with jvm_release_age_hint, saying how to take it now.
-readonly skip_jvm_release_age_flag="--skip-jvm-release-age"
-readonly jvm_release_age_hint="to take it now, run \`just update-workspace $skip_jvm_release_age_flag\`"
+# JDK builds and Java base image digests have a minimum release age of their own, --jvm-minimum-release-age, none unless a run sets one (release-age.sh).
+# The one place it is applied to a JDK build is jdk_release_age_hold; --skip-release-age-for=jdk takes a young build now, lifting the age only: signatures,
+# checksums, holds, Gradle's Java cap and every other check still apply.
+source "$(dirname "${BASH_SOURCE[0]}")/release-age.sh"
+# The name --skip-release-age-for takes for JDK builds, and for the JDK majors a young first GA build holds back.
+readonly jdk_release_age_name="jdk"
 readonly adoptium_api="https://api.adoptium.net/v3"
 # Every request the JDK scripts make stays on HTTPS, redirects included.
 https_only_curl=(curl -fsSL --proto '=https' --proto-redir '=https')
@@ -131,9 +128,8 @@ different_daemon_files() {
         }'
 }
 
-# Today as YYYY-MM-DD in UTC, and a time as ISO 8601 in UTC, the same with GNU and BSD tools.
+# Today as YYYY-MM-DD in UTC.
 jdk_today() { date -u +%F; }
-jdk_iso_time() { jq -rn --argjson seconds "$1" '$seconds | todate'; }
 
 # The reason of an unexpired override letting a JDK build be adopted before the minimum release age; nothing when none applies. An expired override is
 # reported and ignored; a malformed one fails, so a damaged override never lets anything in. Format: jdk <major> <release name> <until> <reason>.
@@ -158,30 +154,35 @@ jdk_release_age_override() {
     done < <(grep -Ev '^[[:space:]]*(#|$)' "$jdk_release_age_overrides_file")
 }
 
-# Whether this run lifts the minimum release age of JDK builds and Java base image digests (see skip_jvm_release_age_flag).
-jvm_release_age_skipped() {
-    [ "${WORKSPACE_SKIP_JVM_RELEASE_AGE:-}" = 1 ]
-}
-
-# The one rule for a JDK build's age: nothing, and success, when Adoptium published it at least the minimum release age ago, or an override or this run's
-# --skip-jvm-release-age allows it; otherwise when it becomes adoptable and how to take it now, and failure. Fails with status 2 on a malformed override, even
-# when the flag is given.
+# The one rule for a JDK build's age: nothing, and success, when the run sets no JVM minimum release age, when Adoptium published the build at least that long
+# ago, or when an override allows it; status 3 when only this run's --skip-release-age-for=jdk lets it in, which the caller reports once it takes the build
+# (reporting nothing for a build something else then holds back); otherwise when it becomes adoptable and how to take it now, and failure. Fails with status 2
+# on a malformed override, even when the name is given.
 jdk_release_age_hold() {
     local major="$1"
     local release="$2"
     local published="$3"
-    local adoptable_at override
+    local minimum override
 
-    adoptable_at=$(( published + minimum_jdk_release_age_days * 24 * 60 * 60 ))
-    [ "$adoptable_at" -gt "$(date -u +%s)" ] || return 0
+    minimum=$(release_age_jvm_minimum_seconds) || return 2
+    [ "$minimum" -gt 0 ] && [ $(( published + minimum )) -gt "$(date -u +%s)" ] || return 0
     override=$(jdk_release_age_override "$major" "$release") || return 2
-    if [ -z "$override" ] && jvm_release_age_skipped; then override="$skip_jvm_release_age_flag"; fi
     if [ -n "$override" ]; then
         echo "Allowing JDK build $release before its minimum release age: $override" >&2
         return 0
     fi
-    printf 'until %s (published %s; minimum release age %s days); %s\n' "$(jdk_iso_time "$adoptable_at")" "$(jdk_iso_time "$published")" "$minimum_jdk_release_age_days" "$jvm_release_age_hint"
+    if release_age_skipped_for "$jdk_release_age_name"; then
+        return 3
+    fi
+    release_age_held_clause published "$published" "$minimum" "$jdk_release_age_name"
     return 1
+}
+
+# Prints a line for the update summary about a JDK build, held back or let in early, and, when the update asks for them through
+# WORKSPACE_JDK_SUMMARY_LINES_FILE, adds it to that file, which outlives the subshell or the process reporting it.
+report_jdk_summary_line() {
+    echo "$1" >&2
+    [ -z "${WORKSPACE_JDK_SUMMARY_LINES_FILE:-}" ] || printf '%s\n' "$1" >> "$WORKSPACE_JDK_SUMMARY_LINES_FILE"
 }
 
 # When the hold on a JDK major ends, and why, from an unexpired `jdk <major> <until> <reason>` line in the holds file; nothing when none applies. An expired hold
@@ -306,8 +307,9 @@ adoptium_jdk_builds() {
             { print "Skipping a malformed Adoptium build entry: " substr($0, 1, 200) > "/dev/stderr" }'
 }
 
-# Why the given major can't be the candidate, or nothing when it can; jdk_candidate_image_hold, which the caller defines, decides whether a service may pin
-# an image for it. Fails on a malformed hold or override.
+# Why the given major can't be the candidate, or nothing when it can; jdk_candidate_image_tag_hold and jdk_candidate_image_hold, which the caller defines,
+# decide whether every service has an image tag for it, and a digest of that tag it may pin. Whether the tag exists is checked before the first GA build's
+# age, so a line saying how to take a young build now never names a major that the flag still couldn't move. Fails on a malformed hold or override.
 jdk_candidate_hold_reason() {
     local major="$1"
     local modules="$2"
@@ -329,6 +331,13 @@ jdk_candidate_hold_reason() {
         printf 'held %s in %s\n' "$hold" "$jdk_holds_file"
         return 0
     fi
+    for repo in $(listed_repos "$modules"); do
+        image_hold=$(jdk_candidate_image_tag_hold "$repo" "$major")
+        if [ -n "$image_hold" ]; then
+            printf '%s\n' "$image_hold"
+            return 0
+        fi
+    done
     first_ga=$(adoptium_jdk_builds "$major" ASC | head -n 1)
     read -r release published _ <<< "$first_ga"
     if [ -z "$release" ]; then
@@ -337,7 +346,7 @@ jdk_candidate_hold_reason() {
     fi
     age_hold=$(jdk_release_age_hold "$major" "$release" "$published") && status=0 || status=$?
     [ "$status" -ne 2 ] || return 1
-    if [ "$status" -ne 0 ]; then
+    if [ "$status" -eq 1 ]; then
         printf 'its first GA build, %s, is too young: %s\n' "$release" "$age_hold"
         return 0
     fi
@@ -348,6 +357,7 @@ jdk_candidate_hold_reason() {
             return 0
         fi
     done
+    [ "$status" -ne 3 ] || report_jdk_summary_line "$(release_age_allowing_line "JDK build $release" "$jdk_release_age_name")"
 }
 
 # Fails, naming the line, on any malformed jdk line in the holds or the overrides file, whichever major it names, so a damaged line is found on the first run

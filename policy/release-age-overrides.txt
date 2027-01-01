@@ -1,6 +1,6 @@
-# Java base image digests the workspace update may pin, and JDK builds it may install or move to, before they have been published for the minimum release
-# age, until a date: standing exceptions for named releases. To take every young JDK build and Java image digest in one run instead, run
-# `just update-workspace --skip-jvm-release-age`.
+# Java base image digests the workspace update may pin, and JDK builds it may install or move to, before they have been published for the JVM minimum release
+# age a run sets (`just update-workspace --jvm-minimum-release-age=<duration>`; none by default), until a date: standing exceptions for named releases. To take
+# young ones in one run instead, add `--skip-release-age-for=jdk` or the Java image's repository (the services' dockerBaseImageRepository) to that run.
 # A Java base image digest, one per line: image image digest until reason
 #   image    repository:tag, as in the services' dockerBaseImageParam
 #   digest   the image index digest to allow, sha256:…

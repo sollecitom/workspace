@@ -4,6 +4,7 @@ set -euo pipefail
 mode="${1:-install}"
 # The pipeline's module list, as the justfile passes it: the repos whose JDK version is installed, checked and moved.
 modules="${2:-}"
+# install and update-java take the flags of a JDK install after the module list (parse_jdk_install_flags); install-jdk takes the JDK major to install.
 export HOMEBREW_NO_AUTO_UPDATE=1
 export HOMEBREW_NO_INSTALL_CLEANUP=1
 export HOMEBREW_NO_ENV_HINTS=1
@@ -161,6 +162,9 @@ verify_runtime_requirements() {
     fi
 }
 
+case "$mode" in
+    install|update-java) [ "$#" -le 2 ] || parse_jdk_install_flags "${@:3}" ;;
+esac
 require_homebrew
 
 case "$mode" in

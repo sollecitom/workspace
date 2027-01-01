@@ -26,11 +26,12 @@ fail() { echo "FAILED: $1" >&2; failures=$(( failures + 1 )); }
 fresh() {
     local repo
     rm -rf "$sandbox/workspace" "$sandbox/shims" "$sandbox/served" "$sandbox/gradle-home" && mkdir -p "$ws/scripts" "$ws/policy" "$sandbox/shims" "$sandbox/served"
-    cp "$scripts/workspace.sh" "$scripts/jdk-version.sh" "$scripts/jdk-installs.sh" "$scripts/jdk-move.sh" "$ws/scripts/"
+    cp "$scripts/workspace.sh" "$scripts/jdk-version.sh" "$scripts/jdk-installs.sh" "$scripts/jdk-move.sh" "$scripts/release-age.sh" "$ws/scripts/"
     # The warnings summary lists the problems reports the pipeline kept, which the recipes below leave one of per step.
     printf '#!/usr/bin/env bash\n[ "$1" != summary ] || ls "$WORKSPACE_PROBLEMS_REPORTS_DIR"\n' > "$ws/scripts/build-warnings.sh"
-    # The requirements: each call logged; installing a JDK exits with the status in .install-jdk-status, if any.
-    printf '#!/usr/bin/env bash\necho "requirements $1 ${3:-}" >> "%s"\n[ "$1" != install-jdk ] || [ ! -f "%s/.install-jdk-status" ] || exit "$(cat "%s/.install-jdk-status")"\n' "$log" "$ws" "$ws" > "$ws/scripts/ensure-workspace-requirements.sh"
+    # The requirements: each call logged; installing a JDK exits with the status in .install-jdk-status, if any; the update's requirements step reports the
+    # JDK lines in .requirements-lines, if any, for the update summary.
+    printf '#!/usr/bin/env bash\necho "requirements $1 ${3:-}" >> "%s"\n[ "$1" != update ] || [ ! -f "%s/.requirements-lines" ] || cat "%s/.requirements-lines" >> "$WORKSPACE_JDK_SUMMARY_LINES_FILE"\n[ "$1" != install-jdk ] || [ ! -f "%s/.install-jdk-status" ] || exit "$(cat "%s/.install-jdk-status")"\n' "$log" "$ws" "$ws" "$ws" "$ws" > "$ws/scripts/ensure-workspace-requirements.sh"
     printf '%s\n' "$key" > "$ws/policy/jdk-signing-key.txt"
     install 25 && install 27
     : > "$ws/justfile" && : > "$log" && : > "$sandbox/environments.log"
@@ -241,6 +242,49 @@ fresh; printf '#!/usr/bin/env bash\nrm %s/.workspace-run-state/jdk-installs/jdk-
 case "$output" in *"No verified install of JDK 25"*"Couldn't collect the update summary of lib2 on its JDK version"*) ;; *) fail "a summary that can't run on its JDK is reported: $output" ;; esac
 fresh; mkdir -p "$ws/tools/gradle" && cp "$ws/lib2/gradle/gradle-daemon-jvm.properties" "$ws/tools/gradle/" && printf '#!/usr/bin/env bash\nexit 1\n' > "$ws/tools/gradlew" && chmod +x "$ws/tools/gradlew"; run update build license-audit
 [ "$exit_code" -ne 0 ] && [ "$(daemon_versions)" = "25 25 25 " ] || fail "a failed licence audit puts every repo back: $exit_code $(daemon_versions)"
+
+# Adoptium publishing JDK 27's first GA build two days ago.
+young_first_ga() {
+    printf '[{"release_name":"jdk-27+35","binaries":[{"updated_at":"%s","package":{"link":"%s","signature_link":"%s.sig"}}]}]' \
+        "$(jq -rn --argjson seconds "$(( $(date -u +%s) - 2 * 24 * 60 * 60 ))" '$seconds | todate')" "$first_ga_link" "$first_ga_link" > "$sandbox/served/first-ga.json"
+}
+week=$(( 7 * 24 * 60 * 60 ))
+
+# Under a JVM minimum release age, --skip-release-age-for=jdk lets a major whose first GA build is young move, and the summary says so. When the build then
+# fails on it, the hold names the failure with no word of the name, which couldn't help, and the run picks no second candidate. A name that let nothing in
+# is listed under Held back, in a group of its own.
+fresh; young_first_ga; echo 27 > "$ws/lib2/.fail/build"
+WORKSPACE_JVM_MINIMUM_RELEASE_AGE_SECONDS=$week WORKSPACE_SKIP_RELEASE_AGE_FOR=example/java,jdk run update build
+[ "$exit_code" -eq 0 ] && [ "$(daemon_versions)" = "25 25 25 " ] || fail "a failed move the name let in puts every repo back, and the rerun passes: $exit_code $(daemon_versions)"
+case "$output" in *"OTHER UPDATES"*"▸ workspace"*"Allowing JDK build jdk-27+35 before its minimum release age: --skip-release-age-for=jdk"*"HELD BACK"*) ;; *) fail "the build the name let in is in the summary: $output" ;; esac
+failed_hold=$(printf '%s\n' "$output" | grep '║    Holding back JDK 27: the build failed on it in lib2')
+[ -n "$failed_hold" ] || fail "the failed move is held back: $output"
+case "$failed_hold" in *"take it now"*) fail "a move held back for a failure says nothing of the name: $failed_hold" ;; esac
+[ "$(grep -c '^requirements install-jdk' "$log")" -eq 1 ] && [ "$(printf '%s\n' "$output" | grep -c 'Preparing the move to JDK')" -eq 1 ] || fail "a failed move picks no second candidate: $(cat "$log")"
+case "$output" in *"HELD BACK"*"▸ --skip-release-age-for"*"║    --skip-release-age-for=example/java changed nothing: no update step held it back for its minimum release age in this run"*"UNCHANGED"*) ;; *) fail "a name that let nothing in is listed in its own group: $output" ;; esac
+case "$output" in *"--skip-release-age-for=jdk changed nothing"*) fail "a name that let something in isn't listed as changing nothing: $output" ;; esac
+
+# A major with no image tag for a service is held back for that, whatever the names: the tag is checked before the first GA build's age, so the hold never
+# suggests a name that couldn't move the major.
+fresh; young_first_ga; printf '{"tags":["25-jre-x","27-other"]}' > "$sandbox/served/tags.json"
+WORKSPACE_JVM_MINIMUM_RELEASE_AGE_SECONDS=$week run update build
+[ "$exit_code" -eq 0 ] && [ "$(daemon_versions)" = "25 25 25 " ] || fail "a major with no image tag doesn't move: $exit_code $(daemon_versions)"
+case "$output" in *"Holding back JDK 27: Docker Hub has no example/java:27-jre-x image for svc1"*) ;; *) fail "a major with no image tag is held back for it: $output" ;; esac
+case "$output" in *"take it now"*) fail "a major with no image tag suggests no name: $output" ;; esac
+fresh; young_first_ga; printf '{"tags":["25-jre-x","27-other"]}' > "$sandbox/served/tags.json"
+WORKSPACE_JVM_MINIMUM_RELEASE_AGE_SECONDS=$week WORKSPACE_SKIP_RELEASE_AGE_FOR=jdk run update build
+[ "$(daemon_versions)" = "25 25 25 " ] || fail "the name doesn't move a major with no image tag: $(daemon_versions)"
+case "$output" in *"Allowing JDK build"*) fail "a major with no image tag lets no build in early: $output" ;; esac
+
+# A malformed Java image override fails the update before anything runs, rather than reading as a Java image whose digests can't be read.
+fresh; printf 'image example/java:27-jre-x not-a-digest 2999-01-01 reason\n' > "$ws/policy/release-age-overrides.txt"; run update build
+[ "$exit_code" -ne 0 ] && ! logged "requirements update " || fail "a malformed override stops the update before anything runs: $exit_code $(cat "$log")"
+case "$output" in *"Malformed line in $ws/policy/release-age-overrides.txt"*) ;; *) fail "a malformed override is named: $output" ;; esac
+case "$output" in *"can't be read"*) fail "a malformed override isn't reported as digests that can't be read: $output" ;; esac
+
+# The update keeps the JDK lines its requirements step reports for the summary, which the run starts before that step, so none is dropped.
+fresh; printf 'Holding back JDK build jdk-25.0.3+1 until later\n' > "$ws/.requirements-lines"; run update build
+case "$output" in *"HELD BACK"*"▸ workspace"*"║    Holding back JDK build jdk-25.0.3+1 until later"*) ;; *) fail "the requirements step's JDK lines reach the summary: $output" ;; esac
 
 # After a kill mid-move, the next update puts back what the move wrote before anything else, and reports it.
 fresh
