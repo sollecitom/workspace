@@ -1,19 +1,21 @@
 # Parked backlog: what I'd do, and why
 
-Weak tests and untested contracts, ranked, with why each might not be a problem: /Users/msollecito/coding/workspace/analysis/backlog-weak-tests.md.
+Weak tests and untested contracts, ranked, with why each might not be a problem: [backlog-weak-tests.md](backlog-weak-tests.md).
+What was done, and what was considered and not done: [REVIEW-GUIDE.md](library-feature-adoption/REVIEW-GUIDE.md).
 
 > Parked by the owner on 30 December 2026: every change serves the goal. The goal is
 > the library work: switch the libraries in groups 1 and 2 and use the up-to-date versions' patterns, keeping every
 > behaviour unless the change is strictly better. Each item below was already there before that work, or adds a rule of
 > our own, so none is needed to reach the goal. Each says what the problem is, what I'd do, and why, so it can be
-> picked up as it stands. The plan, ../library-feature-adoption/README.md, keeps the items' rows and points here.
+> picked up as it stands. The plan, [README.md](library-feature-adoption/README.md), keeps the items' rows and points
+> here. The last three sections hold items still open from the work itself, which the owner hasn't parked.
 
 ## K-a: memory held by requests in flight
 
 1. **Problem.** A service handles any number of requests at once, each body up to 1 MiB. Parsed JSON takes far more
    memory than its text: 1 MiB shaped `[{},{},…]` holds about 28 MiB. With element's heap (2.87 GB), about 96 such
    requests at once exhaust it, and the images exit on out-of-memory, so every request in flight fails and the pod
-   restarts. Measurements: [backlog-k-design.md](https://github.com/sollecitom/workspace/blob/5387af2/analysis/backlog-k-design.md), “Measured: what a bound would protect”.
+   restarts. Measurements: [backlog-k-design.md](backlog-k-design.md), “Measured: what a bound would protect”.
 2. **What I'd do.** Bound the values in one body, checked by the strict JSON pass that already reads every body
    before org.json builds its tree, so a refused body never takes the memory. The owner's refinement: derive the
    bound from the operation's schema where it can be derived (`maxItems`, `maxProperties`, fixed properties, nested),
@@ -28,7 +30,7 @@ Weak tests and untested contracts, ranked, with why each might not be a problem:
 
 1. **Problem.** A response body that fails while streaming ends the stream inside http4k's `transferTo`, so the client
    gets a well-formed response with a truncated body (unless `Content-Length` was set), and nobody logs it.
-2. **What I'd do.** The design in [k7-failing-response-bodies-design.md](https://github.com/sollecitom/workspace/blob/5387af2/analysis/k7-failing-response-bodies-design.md): a Jetty response wrapper inside K6's
+2. **What I'd do.** The design in [k7-failing-response-bodies-design.md](k7-failing-response-bodies-design.md): a Jetty response wrapper inside K6's
    handler holds back http4k's last write, so a failure before any byte gets the fixed 500 and a later one aborts the
    connection; an upstream http4k issue.
 3. **Why it can wait.** No response body in the workspace streams today, so no request can hit it; it lands with the
@@ -149,7 +151,7 @@ Found by J10's reviewer; already on main before J10.
 1. **SQL access's typed cancellation catches aren't in the sweep's inventory.** `CancellableStep.kt:79`,
    `PooledSqlClient.kt:172` and `:191`, and `HeldConnection.kt:36` catch `CancellationException`, clean up (abandon or
    cancel the task, doom a failed transaction) and always rethrow, so nothing is swallowed. I'd record them in
-   [failure-policy-sweep-design.md](https://github.com/sollecitom/workspace/blob/5387af2/analysis/failure-policy-sweep-design.md) as named hand-written cancellation rules beside `ReadinessProbes.kt:108`, so the
+   [failure-policy-sweep-design.md](failure-policy-sweep-design.md) as named hand-written cancellation rules beside `ReadinessProbes.kt:108`, so the
    inventory and J9's docs cover them.
 2. **The transaction tests assert only that an attempt failed.** Three `SqlTransactionTests` check `isFailure()`. I'd
    assert the action's own failure (type and message), so a rollback failure replacing it would fail them.
@@ -176,9 +178,9 @@ original entries follow, each with what landed.
    (swissknife `78cf20cc`, with `377c9b02` for empty streamed bodies); the 15 files' type parameters are whole words
    (`33abf998`); merged as `05f20723`, published in swissknife 1.0.105. Two single-letter type parameters exist in
    code written later by the JDBC work, outside K2's 15 files: `ResultRows.kt`'s private `whileReadable`
-   (/Users/msollecito/coding/workspace/swissknife/modules/sql/postgres/access/src/main/kotlin/sollecitom/libs/swissknife/sql/postgres/access/ResultRows.kt)
+   ([ResultRows.kt](../swissknife/modules/sql/postgres/access/src/main/kotlin/sollecitom/libs/swissknife/sql/postgres/access/ResultRows.kt))
    and `ResolvedConnectionDataSource.kt`'s override of JDBC's `Wrapper.unwrap`
-   (/Users/msollecito/coding/workspace/swissknife/modules/sql/postgres/connection/src/main/kotlin/sollecitom/libs/swissknife/sql/postgres/connection/ResolvedConnectionDataSource.kt).
+   ([ResolvedConnectionDataSource.kt](../swissknife/modules/sql/postgres/connection/src/main/kotlin/sollecitom/libs/swissknife/sql/postgres/connection/ResolvedConnectionDataSource.kt)).
 
 ### K3: token expiry clock, BOM alignment
 
@@ -202,7 +204,7 @@ original entries follow, each with what landed.
 ## Dropped, kept for the record
 
 1. **K5, the data-class sweep.** The owner: the data-class rule belongs to another project, not these Kotlin
-   libraries. The plan is kept in [k5-data-class-sweep-plan.md](https://github.com/sollecitom/workspace/blob/5387af2/analysis/k5-data-class-sweep-plan.md).
+   libraries. The plan is kept in [k5-data-class-sweep-plan.md](k5-data-class-sweep-plan.md).
 2. **K13 and K14, warming the User-Agent analyzer and a pool for its analyses.** They compensated for K11's analysis
    gate, since removed (owner, 30 December 2026; swissknife 1.0.114), and the analyser is built at start-up again. The
    revised K13 design is kept on workspace branch `k13-design`, unreviewed.
@@ -228,3 +230,48 @@ original entries follow, each with what landed.
    pool of analysers sharing one configuration (Yauaa's `cloneWithSharedAnalyzerConfig`) or a timed wait that gives
    an unknown client.
 3. **Why it can wait.** No service in the workspace uses pillar's gateway filter today, so none loads Yauaa.
+
+## Where the services’ consumers start
+
+1. **Problem.** Both services pass swissknife’s `defaultConsumerCustomization()` themselves, which starts a new
+   subscription from the earliest message, so a new subscription of theirs processes every event already on the
+   topic. Pillar’s factories, called without a customiser, start from the latest message since batch K, as Pulsar’s
+   own default did before the migration.
+2. **What I’d do.** The owner will set the services’ start position (30 December 2026). Passing pillar’s
+   `eventConsumerCustomization()` instead would give them the latest start, as before the migration.
+3. **Why.** It decides whether a service’s new subscription replays a topic’s history or takes only new events.
+
+## The stub NATS adapter in the modulith image
+
+1. **Problem.** Change G listed keeping modulith-example’s stub NATS adapter out of its image, and no commit did it:
+   `jnats` and swissknife’s `nats-client` are still in the image. The only NATS code is a stub marked “TODO delete after
+   the NATS round-trip will be implemented”
+   ([StubbedSendPaymentProcessingResultSubscriber.kt](../modulith-example/content/modules/payment-command-endpoint/adapters/driven/nats/src/main/kotlin/sollecitom/services/modulith_example/modules/payment_command_endpoint/adapters/driven/nats/StubbedSendPaymentProcessingResultSubscriber.kt)).
+   The alternatives report found `jnats` brings `bcprov-lts8on` beside `bcprov-jdk18on`: two Bouncy Castle providers
+   with overlapping classes in one image.
+2. **What I’d do.** Keep the adapter out of the service image until the NATS round trip exists, or delete the stub as
+   its TODO says.
+3. **Why.** The image carries a library it doesn’t use, and a second, overlapping cryptography provider.
+
+## Smaller items not taken up
+
+The adoption report listed these besides its ranked items. None was taken up, and no decision about them is
+recorded.
+
+1. **swissknife’s unused `guava` catalog entry.** The catalog still declares `guava` 33.8.0-jre, and no build uses it.
+   I’d delete the entry and its version.
+2. **Micrometer’s meter-name collisions.** Micrometer 1.18 checks name collisions when a meter registers. Pillar’s
+   registry throws on a registration failure, and http4k registers its timers lazily per request, so a collision
+   would fail a request with 500 instead of failing the scrape. I’d make a collision show at start-up or in a test
+   instead. http4k’s tags are consistent today, so the risk is low.
+3. **Yauaa’s client hints.** Chromium freezes much of the User-Agent string. I’d have `ClientInfoAnalyzer` take the
+   request’s headers and call Yauaa’s `parse(Map<String, String>)`, which reads User-Agent Client Hints, and build the
+   analyser with only the 12 fields we read.
+4. **`javax.crypto.KEM`.** I’d move ML-KEM key encapsulation from Bouncy Castle’s own `KEMGenerateSpec` and
+   `KEMExtractSpec` to the standard API, after tests that read keys written by each provider with the other, then
+   decide whether Bouncy Castle is still needed.
+5. **A schema compatibility check in acme-schema-catalogue.** I’d check each published Avro schema against the
+   previous published version with Avro’s `SchemaCompatibility`, so an incompatible schema fails the catalogue’s
+   build instead of a Pulsar registration at run time.
+
+Why they can wait: each improves on code that works today, and none fixes a defect a caller meets now.

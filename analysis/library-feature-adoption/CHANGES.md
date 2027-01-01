@@ -5,7 +5,8 @@
 > 1.0.112, pillar up to 1.0.75, gradle-plugins up to 1.0.72, acme-schema-catalogue 1.0.23, and modulith-example,
 > element-service-example and examples on those versions (lattice and tools on swissknife 1.0.105). Where the plan and
 > the code disagree, the code wins; the differences are listed in the last section. A review guide, with the files to
-> read first: [REVIEW-GUIDE.md](REVIEW-GUIDE.md).
+> read first: [REVIEW-GUIDE.md](REVIEW-GUIDE.md), which also records batches K and L and what landed after them
+> (sections 17 to 20).
 
 The owner’s mandate was to switch the libraries in groups 1 and 2, and to use the up-to-date patterns of the libraries
 we keep, with every behaviour kept or made strictly better. The Pulsar move is the largest change and gets the most
@@ -62,7 +63,7 @@ left production code: only `pulsar-messaging-internals` has it on its compile cl
 anywhere else. Pillar’s messaging modules, both services and the examples repository moved in the same batch. Nothing
 is deployed and no data exists, so there is no migration or compatibility layer.
 
-Design: [../pulsar-v5-migration-design.md](https://github.com/sollecitom/workspace/blob/5387af2/analysis/pulsar-v5-migration-design.md). Upstream issues it reports:
+Design: [../pulsar-v5-migration-design.md](../pulsar-v5-migration-design.md). Upstream issues it reports:
 apache/pulsar#29836 and #29939.
 
 ### 1.1 Creating the client, and its settings
@@ -507,8 +508,8 @@ What changes for callers:
 7. **Follow-up (landed with swissknife 1.0.106):** a call’s last steps still run when the client’s dispatcher refuses
    them, and a refused task fails its caller instead of hanging it.
 
-Designs: [../jdbc-switch-design.md](https://github.com/sollecitom/workspace/blob/5387af2/analysis/jdbc-switch-design.md), and the spike that measured it,
-[../jdbc-spike.md](https://github.com/sollecitom/workspace/blob/5387af2/analysis/jdbc-spike.md).
+Designs: [../jdbc-switch-design.md](../jdbc-switch-design.md), and the spike that measured it,
+[../jdbc-spike.md](../jdbc-spike.md).
 
 ## 3. Liquibase to Flyway
 
@@ -538,8 +539,8 @@ What changes for callers:
    that way; a container test runs the migrator image (migrates, a second run changes nothing, a bad timeout is
    refused). The migrator’s log no longer prints the JDBC URL, which can carry a password (change N, swissknife 1.0.101).
 
-Design: [alternatives.md](https://github.com/sollecitom/workspace/blob/5387af2/analysis/library-feature-adoption/alternatives.md) (section “Migrations”); the owner’s licence decision is recorded in
-/Users/msollecito/coding/workspace/policy/license-policy.yml.
+Design: [alternatives.md](alternatives.md) (section “Migrations”); the owner’s licence decision is recorded in
+[license-policy.yml](../../policy/license-policy.yml).
 
 ## 4. Guava out
 
@@ -572,7 +573,7 @@ What changes for callers:
    `bcpkix-jdk18on` and `bcutil-jdk18on` 1.86 (read from their Jib layers). swissknife’s catalog still declares `guava`, with no build
    using it.
 
-Design: [alternatives.md](https://github.com/sollecitom/workspace/blob/5387af2/analysis/library-feature-adoption/alternatives.md) (section “Guava 33.8.0 and Caffeine”).
+Design: [alternatives.md](alternatives.md) (section “Guava 33.8.0 and Caffeine”).
 
 ## 5. semver4j out
 
@@ -596,7 +597,7 @@ override fun execute(context: ComponentMetadataContext) {
 ```
 
 What changes for callers: nothing in their builds; a check after resolution fails when a module still resolves below its
-floor, and dependency reports name the reason beside the chosen version. Design: [alternatives.md](https://github.com/sollecitom/workspace/blob/5387af2/analysis/library-feature-adoption/alternatives.md)
+floor, and dependency reports name the reason beside the chosen version. Design: [alternatives.md](alternatives.md)
 (section “semver4j 3.1.0”).
 
 ## 6. git-version out
@@ -621,12 +622,12 @@ extra["gitCommitHash"] = gitCommit.result.zip(gitCommit.standardOutput.asText) {
 ```
 
 What changes for callers: image tags are the same full hash; git runs only when an image task reads it, never while
-configuring. Design: [alternatives.md](https://github.com/sollecitom/workspace/blob/5387af2/analysis/library-feature-adoption/alternatives.md) (section “Build plugins”).
+configuring. Design: [alternatives.md](alternatives.md) (section “Build plugins”).
 
 ## 7. The SBOM script to the CycloneDX plugin
 
 The workspace’s hand-written init script, about 400 lines, is replaced by the CycloneDX Gradle plugin (3.6.1), applied twice by
-/Users/msollecito/coding/workspace/scripts/cyclonedx-init.gradle: `cyclonedxBom` for what ships (runtime and compile
+[cyclonedx-init.gradle](../../scripts/cyclonedx-init.gradle): `cyclonedxBom` for what ships (runtime and compile
 classpaths, at `build/reports/sbom`) and `licenseAuditBom` for everything the licence audit checks (adding the test,
 container test and security scan classpaths).
 
@@ -639,7 +640,7 @@ tasks.named("cyclonedxDirectBom", org.cyclonedx.gradle.CyclonedxDirectTask) {
 
 What changes for callers: the SBOM keeps its location and meaning, with identical jar coordinates (1,548 in the
 comparison); it works with the configuration cache and fails when a dependency doesn’t resolve, as the script did.
-Design: [alternatives.md](https://github.com/sollecitom/workspace/blob/5387af2/analysis/library-feature-adoption/alternatives.md) (section “Build plugins”).
+Design: [alternatives.md](alternatives.md) (section “Build plugins”).
 
 ---
 
@@ -661,14 +662,14 @@ What changes for callers:
 3. Code asking whether text is JSON gets a sealed `JsonParsing` result instead of catching an exception.
 4. Numbers that would narrow silently (element’s `IndexJsonSerde`, pillar’s month and toggle serdes) are refused by name.
 
-Design: [change-a-designs.md](https://github.com/sollecitom/workspace/blob/5387af2/analysis/library-feature-adoption/change-a-designs.md), section 1.
+Design: [change-a-designs.md](change-a-designs.md), section 1.
 
 ## 9. One request-body limit, and OpenAPI 3.1 validation
 
 1. **Body limit.** http4k capped only gzipped bodies. Every server built from endpoints now answers 413 to a body over
    `request.body.max.size` (`1MiB` unless configured) before any filter reads it, 400 for a body that can’t be read
    whole, and 408 when it stopped arriving. Pillar’s gzip filter decompresses within the same limit, accepting exactly
-   one gzip member. Design: [change-a-designs.md](https://github.com/sollecitom/workspace/blob/5387af2/analysis/library-feature-adoption/change-a-designs.md), section 2.
+   one gzip member. Design: [change-a-designs.md](change-a-designs.md), section 2.
 2. **Response validation.** The Atlassian validator 3.0.0 checks OpenAPI 3.1 bodies itself, so our json-sKema
    substitute, which dropped `const` from inline schemas, and the JVM-wide `BIND_TYPE_AND_TYPES` property are gone.
    Unset `additionalProperties` stays open, as JSON Schema says. In swissknife 1.0.104 the Swagger 2 converter left the
@@ -681,7 +682,7 @@ kotlinx-datetime 0.9 deprecated reading the system zone. The zone-defaulting hel
 `Clock.localDateTime`, `Clock.localTime`, `Clock.monthAndYear`, `TimeGenerator.monthAndYear`) are deleted in favour of
 the library’s own calls, which take the zone, such as `clock.todayIn(TimeZone.UTC).yearMonth`. The Java clock adapter
 runs in UTC. No production code called the deleted helpers; tests now pick their zone, so they no longer depend on the
-machine. Design: [change-a-designs.md](https://github.com/sollecitom/workspace/blob/5387af2/analysis/library-feature-adoption/change-a-designs.md), section 3.
+machine. Design: [change-a-designs.md](change-a-designs.md), section 3.
 
 ## 11. JDK 25 images, and smaller adoptions
 
@@ -709,8 +710,8 @@ machine. Design: [change-a-designs.md](https://github.com/sollecitom/workspace/b
 9. **Jackson 3.1.10** for three CVEs (swissknife 1.0.101), and the plain log format escapes line breaks in what it
    prints (1.0.103), so a request can’t forge log lines.
 
-Sources: [language-build-test.md](https://github.com/sollecitom/workspace/blob/5387af2/analysis/library-feature-adoption/language-build-test.md), [http-security-observability-other.md](https://github.com/sollecitom/workspace/blob/5387af2/analysis/library-feature-adoption/http-security-observability-other.md),
-[messaging-data-identity.md](https://github.com/sollecitom/workspace/blob/5387af2/analysis/library-feature-adoption/messaging-data-identity.md).
+Sources: [language-build-test.md](language-build-test.md), [http-security-observability-other.md](http-security-observability-other.md),
+[messaging-data-identity.md](messaging-data-identity.md).
 
 ---
 
@@ -743,7 +744,7 @@ What changes for callers:
 3. `ApiError`, `ErrorCode` and `Error.withMessage` are gone; every API spec declares the catalogue’s schema for each
    reason, with examples the build checks.
 
-Design: [../backlog-k-design.md](https://github.com/sollecitom/workspace/blob/5387af2/analysis/backlog-k-design.md) (section “K-b”, and “As built” for what landed).
+Design: [../backlog-k-design.md](../backlog-k-design.md) (section “K-b”, and “As built” for what landed).
 
 ## 13. A fatal failure on a request halts the process (K6)
 
@@ -764,7 +765,7 @@ What changes for callers:
 2. The first halt wins, process-wide; later ones are logged and counted.
 3. A fatal failure inside one of the JDK’s transport wrappers (a reflective call, a future) counts as fatal everywhere.
 
-Design: [../k6-fatal-errors-in-requests-design.md](https://github.com/sollecitom/workspace/blob/5387af2/analysis/k6-fatal-errors-in-requests-design.md).
+Design: [../k6-fatal-errors-in-requests-design.md](../k6-fatal-errors-in-requests-design.md).
 
 ## 14. Caps on recursive readers (K5, K6’s precondition, K11)
 
@@ -785,7 +786,7 @@ K6 halts on a `StackOverflowError`, so every reader that recurses over request i
    one analysis per two processors runs at once, the rest getting an unknown client. The analysis gate was removed
    on the owner’s decision of 30 December 2026; the caps stay.
 
-Designs: [../k6-fatal-errors-in-requests-design.md](https://github.com/sollecitom/workspace/blob/5387af2/analysis/k6-fatal-errors-in-requests-design.md) (precondition and
+Designs: [../k6-fatal-errors-in-requests-design.md](../k6-fatal-errors-in-requests-design.md) (precondition and
 appendix A); K5’s items are in the plan’s K5 row.
 
 ## 15. YAML configuration in its own module (K9)
@@ -812,7 +813,7 @@ What changes for callers:
    document holds no settings; two keys naming one setting are refused (`SetTwiceInSource`).
 4. A build check keeps Jackson, YAML and kotlin-reflect off `configuration-http4k`’s runtime classpath.
 
-Design: [../k9-yaml-configuration-design.md](https://github.com/sollecitom/workspace/blob/5387af2/analysis/k9-yaml-configuration-design.md).
+Design: [../k9-yaml-configuration-design.md](../k9-yaml-configuration-design.md).
 
 ## 16. The failure policy everywhere (J1 to J10)
 
@@ -856,7 +857,7 @@ What changes for callers:
    through the policy (`c2e13d07`, `b0777ac1`, `62436375`); `Message.keyOrFailure()` builds its result without a catch
    (`bddc3ae3`).
 
-Design: [../failure-policy-sweep-design.md](https://github.com/sollecitom/workspace/blob/5387af2/analysis/failure-policy-sweep-design.md).
+Design: [../failure-policy-sweep-design.md](../failure-policy-sweep-design.md).
 
 ## 17. Build logic (G1, H, K4)
 
@@ -880,7 +881,7 @@ Design: [../failure-policy-sweep-design.md](https://github.com/sollecitom/worksp
    (swissknife 1.0.105, pillar 1.0.70); a response body without `Content-Type` is a contract failure (swissknife
    1.0.105). Commits: the plan’s K2 and K3 rows.
 
-Sources: [alternatives.md](https://github.com/sollecitom/workspace/blob/5387af2/analysis/library-feature-adoption/alternatives.md), [language-build-test.md](https://github.com/sollecitom/workspace/blob/5387af2/analysis/library-feature-adoption/language-build-test.md), and the plan’s rows G, H
+Sources: [alternatives.md](alternatives.md), [language-build-test.md](language-build-test.md), and the plan’s rows G, H
 and K4.
 
 ---
@@ -913,8 +914,9 @@ and K4.
    until 30 December 2026, 17:08 GMT; the row now records it as landed.
 8. **Pillar’s factories default to swissknife’s customisations.** The Pulsar design kept their `{ this }` default,
    which left Pulsar’s own; pillar changed it in its Pulsar step 9 follow-ups.
-9. **The shared consumers’ KDoc says each topic prefetches 10 messages,** but the code passes the options’
-   `receiveQueueSize`, 1,000 by default (swissknife `PulsarConsumers.kt`, `newSharedAvroMessageConsumer`).
+9. **The shared consumers’ KDoc said each topic prefetches 10 messages,** while the code passes the options’
+   `receiveQueueSize`, 1,000 by default (swissknife `PulsarConsumers.kt`, `newSharedAvroMessageConsumer`). Fixed in
+   swissknife 1.0.111: the KDoc names the options’ receive queue.
 10. **gradle-plugins 1.0.70 (landing with Pulsar):** Jib put every runtime file into an image but left non-jar files
     off its classpath, so Pulsar v5’s BookKeeper `circe-checksum` (published only as a `.nar`) was missing at run time
     and every publish in a container failed. The image convention now adds each non-jar runtime file to the image’s

@@ -1,12 +1,13 @@
 # Review guide: the tests’ diffs
 
-> Companion to /Users/msollecito/coding/workspace/analysis/library-feature-adoption/REVIEW-GUIDE.md (“Tests to
-> review”); written 30 December 2026, brought up to batch K at 23:15 UTC and to batch L on 31 December 2026,
-> 00:27 UTC. For each test there it shows the important lines, copied from the source at the commit named above each
+> Companion to [REVIEW-GUIDE.md](REVIEW-GUIDE.md) (“Tests to review”); written 30 December 2026, brought up to
+> batch K at 23:15 UTC and to batch L on 31 December 2026, 00:27 UTC. For each test there it shows the important lines, copied from the source at the commit named above each
 > block. A changed test shows its old and new lines (`-`/`+`). A new test shows its key lines as `+`, since there is
 > no before. Where the test pins a main-code change, the main-code lines follow, before and after. `…` marks elided
-> lines. “main” means the branch head as of this writing: swissknife `4c6a13bb`, pillar `5235407`,
-> element-service-example `54ede89`, gradle-plugins `c7c79ba`.
+> lines. “main” means the branch head at batch L: swissknife `4c6a13bb`, pillar `5235407`,
+> element-service-example `54ede89`, gradle-plugins `c7c79ba`. Since then, swissknife 1.0.115 and pillar 1.0.78 turned
+> many of these tests into plain `suspend fun` tests (REVIEW-GUIDE.md, section 20); their names and assertions are
+> unchanged.
 
 ## HTTP
 
@@ -756,7 +757,7 @@ other three change the same way):
 ```
 
 The four cases asserted only that nothing halted, reached the handler or was acknowledged, so a processor that
-stalled after one attempt would have passed (backlog-weak-tests.md, entry 1). They now record what the message’s
+stalled after one attempt would have passed ([backlog-weak-tests.md](../backlog-weak-tests.md), entry 1). They now record what the message’s
 source hears, on the test’s virtual clock: one report per attempt, its number and its doubling delay, then the end
 of retrying when the processor stops. A source such as a Pulsar consumer shows these in its health detail. The
 window shrank from 10 minutes to 5 seconds, so the list of reports is short and exact. `45069d9` also added a case in
@@ -1267,7 +1268,9 @@ swissknife main `4c6a13bb`, `SuspendRethrowingAfterTests.kt` (new in J10) beside
 ```
 
 The two forms disagree on a fatal cleanup failure. The suspending one (J10) throws it; the blocking one hides it
-inside the block’s failure. backlog-parked.md proposes bringing the blocking one up to the suspending one.
+inside the block’s failure. Bringing the blocking one up to the suspending one is parked in
+[backlog-parked.md](../backlog-parked.md) (“J10: `rethrowingAfter` and `addSuppressedFailureOf` can hide a fatal
+failure”).
 
 <a id="i6"></a>
 ### i6. Transaction rollback

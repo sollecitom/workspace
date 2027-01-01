@@ -2,7 +2,8 @@
 
 > **In short:** turn each remark into a principle and fix every instance of it. Bring me opinionated proposals, not
 > questions about mechanics. Work in batches checked by what mistakes cost, and push as soon as they pass. Give
-> delegates mandates, not errands. Keep the plan and the decision records current.
+> delegates mandates, not errands. Keep the plan and the decision records current, and review the way of working on a
+> fixed cadence.
 
 These rules hold for anyone I work with, person or AI, and for anyone they hand work on to. Rules only an AI agent
 needs (chat, shell commands, running agents) are in [llm-programming-principles.md](agents/llm-programming-principles.md).
@@ -162,3 +163,11 @@ this document is about the process.
 
 22. **Docs follow behaviour.** Each batch updates the project's plans and decision records. A changed rule updates
     every doc that states it, in the same batch. Plans give each step a status.
+
+## Improving the way we work
+
+23. **Review the way of working on a fixed cadence.** On long work, every few hours (an agent every six), look back
+    from evidence: where the time went, what stalled, was redone or held, and which slots sat idle, the lead's own
+    time included. Ask whether a different way of working would likely be better. If so, change it then, record the
+    decision with its evidence (rule 21), and say in a line or two what changed and why. Waiting for me to spot the
+    problem costs the hours until I do.

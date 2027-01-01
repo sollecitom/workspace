@@ -95,7 +95,9 @@ These apply to everything: code, configuration, CLI output, help, docs and comme
    ([compatibility-and-wire-formats.md](design/compatibility-and-wire-formats.md)).
 
 6. **Standing concerns on every change:** user experience, reliability, performance, maintainability, security,
-   compliance. Name the trade-off whenever one costs another, so the choice is visible and reversible.
+   compliance. Name the trade-off whenever one costs another, so the choice is visible and reversible. A compromise
+   in the product (a known gap, a shortcut, a flaw kept for now) is made only when really needed, and written down
+   with its reason and its fix in a list the code points to at each site, so it can be found and paid off later.
 
 7. **Behaviour follows a real need.** A new structure carries only the behaviour its real users need, found by moving
    them onto it, not by anticipating. What no user reaches goes, and wanted extras are planned as their own work.
