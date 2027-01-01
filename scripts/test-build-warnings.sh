@@ -126,7 +126,7 @@ print_warnings_summary | grep -Fx '║  No warnings from the tasks this run exec
 if bash "$scripts/build-warnings.sh" restart 2>/dev/null; then exit 1; fi
 
 # Every recipe the pipeline runs keeps the report its Gradle invocations wrote, including one that fails.
-source <(sed -n '/^run_command_with_live_logging()/,/^}/p; /^recipe_jdk_environment()/,/^}/p; /^run_just_recipe_with_gradle_lock_retry()/,/^}/p' "$scripts/workspace.sh")
+source <(sed -n '/^run_command_with_live_logging()/,/^}/p; /^recipe_jdk_environment()/,/^}/p; /^recipe_release_age_environment()/,/^}/p; /^run_just_recipe_with_gradle_lock_retry()/,/^}/p' "$scripts/workspace.sh")
 # The recipe repos have no daemon file, so their recipes run in the environment they're given.
 workspace_root="$sandbox"
 source "$scripts/jdk-version.sh"

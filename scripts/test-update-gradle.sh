@@ -107,6 +107,11 @@ printf '%s\n' "$output" | grep -Eq '^Holding back Gradle: not upgrading to [^ ]+
 skip=gradle; run; skip=""
 [ "$exit_code" -eq 0 ] && is_higher "$requested" 9.9.2 || fail "the name takes a young release: exit $exit_code, asked for $requested"
 case "$output" in *"Holding back"*) fail "the name holds nothing back: $output" ;; esac
+# The name lifts the age only: a release it takes whose checksum can't be fetched still fails the run before the wrapper task.
+fresh 9.9.2; shim curl "case \"\$*\" in *-fsSIL*) printf 'HTTP/2 200\r\nlast-modified: %s\r\n' \"\$(LC_ALL=C date -u '+%a, %d %b %Y %H:%M:%S GMT')\"; exit 0 ;; *.sha256*) exit 22 ;; esac; exec $real_curl \"\$@\""
+skip=gradle; run; skip=""
+[ "$exit_code" -ne 0 ] && [ "$requested" = none ] || fail "a named release whose checksum can't be fetched fails: exit $exit_code, asked for $requested"
+case "$output" in *"Failed to fetch the checksum of "*) ;; *) fail "a checksum that can't be fetched is named: $output" ;; esac
 age=""
 
 # Inside the workspace pipeline, the version update's problems report is kept before the wrapper task overwrites it.

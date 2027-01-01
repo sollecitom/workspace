@@ -8,6 +8,9 @@ summary_file=""
 pipeline_update_summary_file=""
 pipeline_internal_update_summary_file=""
 pipeline_build_summary_file=""
+# Every release an update step let in before its minimum release age by --skip-release-age-for in this run, as "repo<TAB>line": it outlives a failed JDK move's
+# rerun, whose update finds the release already current and lets nothing in, so the repo's summary keeps the line and the name isn't reported as unused.
+pipeline_release_age_allowed_file=""
 # Where the Gradle problems reports written during this run are kept, for the warnings summary (see build-warnings.sh).
 pipeline_problems_reports_dir=""
 module_tests_run_now=""
@@ -48,7 +51,7 @@ update_lock="$workspace_root/.workspace-run-state/update.lock"
 
 cleanup() {
     cd "$start_dir"
-    rm -f "$summary_file" "$pipeline_update_summary_file" "$pipeline_internal_update_summary_file" "$pipeline_build_summary_file" "${pipeline_build_summary_file:+$pipeline_build_summary_file.totals}"
+    rm -f "$summary_file" "$pipeline_update_summary_file" "$pipeline_internal_update_summary_file" "$pipeline_build_summary_file" "${pipeline_build_summary_file:+$pipeline_build_summary_file.totals}" "$pipeline_release_age_allowed_file"
     if [ -n "$pipeline_problems_reports_dir" ]; then
         rm -rf "$pipeline_problems_reports_dir"
     fi
@@ -131,23 +134,35 @@ release_age_lines_of_last_recipe() {
     release_age_lines < "$last_recipe_log_file"
 }
 
-# A repo's update summary lines, each once, with the releases let in before their minimum release age last. A release held back is listed once, whatever the
-# text each step reported it with: it is the line up to "(currently", or else up to its first "until " or ": ".
+# A repo's update summary lines, each once, with the releases let in before their minimum release age last. Once by text is once by release: every step
+# prints a release's line the same way each time (the time left is worked out only as the summary prints), and the lines letting a release in early that were
+# kept from a failed JDK move's first pass come back beside the rerun's own.
 arrange_update_summary_lines() {
     awk '
-        function release_held_back(line,    end, at) {
-            if ((at = index(line, " (currently")) > 0) return substr(line, 1, at - 1)
-            end = length(line) + 1
-            if ((at = index(line, " until ")) > 0 && at < end) end = at
-            if ((at = index(line, ": ")) > 0 && at < end) end = at
-            return substr(line, 1, end - 1)
-        }
         /^[[:space:]]*$/ { next }
-        /^Holding back / { if (!held[release_held_back($0)]++) print; next }
-        /^Allowing / { if (!seen[$0]++) allowed[++allowed_count] = $0; next }
-        !seen[$0]++ { print }
+        seen[$0]++ { next }
+        /^Allowing / { allowed[++allowed_count] = $0; next }
+        { print }
         END { for (i = 1; i <= allowed_count; i++) print allowed[i] }
     '
+}
+
+# The lines letting a release in early that the given repo's update steps reported earlier in this run (pipeline_release_age_allowed_file).
+release_age_allowed_lines_kept_for() {
+    [ -n "$pipeline_release_age_allowed_file" ] && [ -f "$pipeline_release_age_allowed_file" ] || return 0
+    awk -F '\t' -v repo="$1" '$1 == repo { sub(/^[^\t]*\t/, ""); print }' "$pipeline_release_age_allowed_file"
+}
+
+# Prints the summary lines given, keeping each one letting a release in early for the rest of the run (pipeline_release_age_allowed_file).
+keep_release_age_allowed_lines() {
+    local repo="$1" line
+
+    while IFS= read -r line; do
+        printf '%s\n' "$line"
+        case "$line" in
+            "Allowing "*) [ -z "$pipeline_release_age_allowed_file" ] || printf '%s\t%s\n' "$repo" "$line" >> "$pipeline_release_age_allowed_file" ;;
+        esac
+    done
 }
 
 reset_base_image_state() {
@@ -250,6 +265,13 @@ recipe_jdk_environment() {
     printf '%s' "$words"
 }
 
+# The release-age variables this run set (release-age.sh) on the recipe's command, as `env VARIABLE=value … `: the recipe runs in a login shell, whose profile
+# could set them again, so they go on its command, as the JDK environment does.
+recipe_release_age_environment() {
+    printf 'env %q %q %q ' "WORKSPACE_MINIMUM_RELEASE_AGE_SECONDS=${WORKSPACE_MINIMUM_RELEASE_AGE_SECONDS:-}" \
+        "WORKSPACE_JVM_MINIMUM_RELEASE_AGE_SECONDS=${WORKSPACE_JVM_MINIMUM_RELEASE_AGE_SECONDS:-}" "WORKSPACE_SKIP_RELEASE_AGE_FOR=${WORKSPACE_SKIP_RELEASE_AGE_FOR:-}"
+}
+
 run_just_recipe_with_gradle_lock_retry() {
     local recipe="$1"
     local log_file
@@ -265,6 +287,7 @@ run_just_recipe_with_gradle_lock_retry() {
     log_file=$(mktemp)
     last_recipe_log_file="$log_file"
     environment=$(recipe_jdk_environment) || exit 1
+    environment+=$(recipe_release_age_environment)
     printf -v shell_command 'cd %q && %sjust --justfile ./justfile %q' "$(pwd)" "$environment" "$recipe"
 
     build_warnings start
@@ -576,28 +599,31 @@ jdk_candidate_image_tag_hold() {
 
 # Why a service can't move to the given JDK major yet, or nothing when it can (or isn't a service): it needs a digest of <major>-<variant> it may pin. The
 # function that picks the pin falls back to the reference already pinned when none qualifies, which counts as no digest here. Checking records the tag's
-# digests, so their minimum release age starts counting before the move. Asked once jdk_candidate_image_tag_hold found nothing.
+# digests, so their minimum release age starts counting before the move. Asked once jdk_candidate_image_tag_hold found the tag, <major>-<variant>. Held for
+# the digests' age, it says when the first of them becomes adoptable, and ends with the flag that takes one now.
 jdk_candidate_image_hold() {
     local repo="$1"
     local major="$2"
     local properties="$start_dir/$repo/gradle.properties"
-    local repository variant tag pinned reference
+    local repository variant tag pinned reference minimum first_young
 
     [ -f "$properties" ] || return 0
     repository=$(property_value "$properties" dockerBaseImageRepository)
     variant=$(property_value "$properties" dockerBaseImageVariant)
     [ -n "$repository" ] && [ -n "$variant" ] || return 0
-    tag=$(resolve_tag_for_major "$repository" "$variant" "$major")
-    if [ -z "$tag" ]; then
-        printf 'Docker Hub has no %s:%s-%s image for %s\n' "$repository" "$major" "$variant" "$repo"
-        return 0
-    fi
+    tag="${major}-${variant}"
     pinned=$(property_value "$properties" dockerBaseImageParam)
     if ! reference=$(cd "$start_dir/$repo" && adoptable_image_reference "$repository" "$tag" "$pinned" 2>/dev/null); then
         printf "%s's %s:%s digests can't be read\n" "$repo" "$repository" "$tag"
     elif [ "${reference%@*}" != "$repository:$tag" ]; then
-        printf '%s has no %s:%s digest it may pin yet (JVM minimum release age %s, or an override in %s); %s\n' "$repo" "$repository" "$tag" \
-            "$(release_age_duration_text "$(release_age_jvm_minimum_seconds)")" "$release_age_overrides_file" "$(release_age_hint "$repository")"
+        minimum=$(release_age_jvm_minimum_seconds) || return 1
+        first_young=$(recorded_base_image_digests "$start_dir/$repo/$base_image_digests_file_name" "$tag" \
+            | awk -v young_after="$(( $(date -u +%s) - minimum ))" '$2 > young_after && (first == "" || $2 < first) { first = $2 } END { print first }')
+        if [ -n "$first_young" ]; then
+            printf '%s has no %s:%s digest it may pin %s\n' "$repo" "$repository" "$tag" "$(release_age_held_clause "first carried" "$first_young" "$minimum" "$repository")"
+        else
+            printf '%s has no %s:%s digest it may pin yet; %s\n' "$repo" "$repository" "$tag" "$(release_age_hint "$repository")"
+        fi
     fi
 }
 
@@ -677,7 +703,8 @@ module_update_summary() {
         collect_module_summary
         release_age_lines_of_last_recipe
         [ "$module" != workspace ] || printf '%s\n' "$jdk_allowed_lines"
-    } | arrange_update_summary_lines
+        release_age_allowed_lines_kept_for "$module"
+    } | arrange_update_summary_lines | keep_release_age_allowed_lines "$module"
 }
 
 # The repo's update summary. A repo whose verified JDK can't be found fails the run, reported, as a recipe would, rather than showing an empty summary.
@@ -904,13 +931,15 @@ print_update_summary() {
     done | print_update_lines
 }
 
-# Adds to the update summary each name --skip-release-age-for gave that let nothing in during the run (no "Allowing … --skip-release-age-for=<name>" line), in
-# a group of its own under Held back, so a stale name in a command isn't silently ignored.
+# Adds to the update summary each name --skip-release-age-for gave that let nothing in during the run, in a group of its own under Held back, so a stale name
+# in a command isn't silently ignored. What the names let in comes from the run-wide file given second (pipeline_release_age_allowed_file), which a failed JDK
+# move's rerun doesn't clear.
 append_unused_release_age_names() {
     local file="$1"
+    local allowed_file="$2"
     local used name lines=""
 
-    used=$(sed -nE 's/^  Allowing .* before its minimum release age: --skip-release-age-for=([^[:space:]]+)$/\1/p' "$file")
+    used=$(sed -nE 's/^.*Allowing .* before its minimum release age: --skip-release-age-for=([^[:space:]]+)$/\1/p' "$allowed_file")
     for name in $(printf '%s\n' "${WORKSPACE_SKIP_RELEASE_AGE_FOR:-}" | tr ',' ' '); do
         printf '%s\n' "$used" | grep -Fxq -- "$name" \
             || lines+="  --skip-release-age-for=$name changed nothing: no update step held it back for its minimum release age in this run"$'\n'
@@ -1438,9 +1467,11 @@ run_execute_pipeline() {
 
     # Summaries only need to survive this run, so they are plain temp files cleaned up by cleanup().
     pipeline_update_summary_file=""
+    pipeline_release_age_allowed_file=""
     pipeline_internal_update_summary_file=""
     if pipeline_includes_step update "${steps[@]}"; then
         pipeline_update_summary_file="$(mktemp "${TMPDIR:-/tmp}/workspace-update-summary.XXXXXX")"
+        pipeline_release_age_allowed_file="$(mktemp "${TMPDIR:-/tmp}/workspace-release-age-allowed.XXXXXX")"
         export WORKSPACE_SCAN_RUN="${pipeline_update_summary_file##*/}"
     fi
     if pipeline_includes_step update-internal "${steps[@]}"; then
@@ -1479,7 +1510,7 @@ run_execute_pipeline() {
 
     if [ -n "$pipeline_update_summary_file" ]; then
         summary_file="$pipeline_update_summary_file"
-        append_unused_release_age_names "$summary_file"
+        append_unused_release_age_names "$summary_file" "$pipeline_release_age_allowed_file"
         print_summary_box "UPDATE SUMMARY" "No upgrade-related changes detected." print_update_summary
     fi
     if [ -n "$pipeline_internal_update_summary_file" ]; then
@@ -1523,7 +1554,7 @@ parse_update_workspace_flags() {
     release_age_parse_flags "--no-cache --minimum-release-age --jvm-minimum-release-age --skip-release-age-for" "$@" || exit 1
     unknown=$(release_age_names_updated | release_age_unknown_names)
     if [ -n "$unknown" ]; then
-        echo "--skip-release-age-for: no repo updates $(printf "'%s'\n" $unknown | paste -sd, - | sed 's/,/, /g') (a name is a library's group:artifact or a plugin id, as module = \"…\" or id = \"…\" in a listed repo's gradle/libs.versions.toml; gradle; a key in a container-versions.properties; jdk; or a Java base image's dockerBaseImageRepository)" >&2
+        echo "--skip-release-age-for: no repo updates $(printf '%s\n' "$unknown" | sed "s/.*/'&'/" | paste -sd, - | sed 's/,/, /g') (a name is a library's group:artifact or a plugin id, as module = \"…\" or id = \"…\" in a listed repo's gradle/libs.versions.toml; gradle; a key in a container-versions.properties; jdk; or a Java base image's dockerBaseImageRepository)" >&2
         exit 1
     fi
     update_build_step=build

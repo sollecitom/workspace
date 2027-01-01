@@ -13,21 +13,27 @@
 #
 # Sourced by the workspace's scripts (through jdk-version.sh) and by each repo's update scripts, with bash 3.2 or later and jq.
 
-# The whole seconds in a duration: <n>d, <n>h or <n>m (a whole number of at most six digits with its unit), or 0 for none. Prints nothing and fails otherwise.
+# The most seconds a minimum release age can be: what fits the variables' ten digits, which every update step reads (ReleaseAgePolicy too).
+readonly release_age_most_seconds=9999999999
+
+# The whole seconds in a duration: <n>d, <n>h or <n>m (a whole number with its unit), or 0 for none, of at most release_age_most_seconds. Prints nothing and
+# fails otherwise.
 release_age_seconds_of() {
-    local number
+    local number seconds
 
     if [ "$1" = 0 ]; then
         printf '0\n'
         return 0
     fi
-    [[ "$1" =~ ^([0-9]{1,6})([dhm])$ ]] || return 1
+    [[ "$1" =~ ^([0-9]{1,9})([dhm])$ ]] || return 1
     number=$(( 10#${BASH_REMATCH[1]} ))
     case "${BASH_REMATCH[2]}" in
-        d) printf '%s\n' "$(( number * 24 * 60 * 60 ))" ;;
-        h) printf '%s\n' "$(( number * 60 * 60 ))" ;;
-        m) printf '%s\n' "$(( number * 60 ))" ;;
+        d) seconds=$(( number * 24 * 60 * 60 )) ;;
+        h) seconds=$(( number * 60 * 60 )) ;;
+        m) seconds=$(( number * 60 )) ;;
     esac
+    [ "$seconds" -le "$release_age_most_seconds" ] || return 1
+    printf '%s\n' "$seconds"
 }
 
 # A duration in seconds as at most two units of days, hours and minutes, rounded up at the smallest unit shown so it never reads less than it is, a trailing
@@ -144,7 +150,7 @@ release_age_parse_flags() {
                 return 1 ;;
             --minimum-release-age=*|--jvm-minimum-release-age=*)
                 if ! seconds=$(release_age_seconds_of "$value"); then
-                    echo "Invalid ${flag%%=*} '$value': use a whole number with a unit (7d, 36h or 90m), or 0 for none" >&2
+                    echo "Invalid ${flag%%=*} '$value': use a whole number with a unit (7d, 36h or 90m) of at most $(( release_age_most_seconds / 86400 ))d, or 0 for none" >&2
                     return 1
                 fi
                 if [ "${flag%%=*}" = --minimum-release-age ]; then

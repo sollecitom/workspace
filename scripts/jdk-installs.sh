@@ -28,7 +28,7 @@ parse_jdk_install_flags() {
     release_age_parse_flags "--jvm-minimum-release-age --skip-release-age-for" "$@" || exit 1
     unknown=$(printf '%s\n' "$jdk_release_age_name" | release_age_unknown_names)
     if [ -n "$unknown" ]; then
-        echo "--skip-release-age-for: this command installs only JDK builds, named $jdk_release_age_name, not $(printf "'%s'\n" $unknown | paste -sd, - | sed 's/,/, /g')" >&2
+        echo "--skip-release-age-for: this command installs only JDK builds, named $jdk_release_age_name, not $(printf '%s\n' "$unknown" | sed "s/.*/'&'/" | paste -sd, - | sed 's/,/, /g')" >&2
         exit 1
     fi
     export WORKSPACE_MINIMUM_RELEASE_AGE_SECONDS=0

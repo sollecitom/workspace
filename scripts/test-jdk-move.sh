@@ -34,7 +34,7 @@ fresh() {
     printf '#!/usr/bin/env bash\necho "requirements $1 ${3:-}" >> "%s"\n[ "$1" != update ] || [ ! -f "%s/.requirements-lines" ] || cat "%s/.requirements-lines" >> "$WORKSPACE_JDK_SUMMARY_LINES_FILE"\n[ "$1" != install-jdk ] || [ ! -f "%s/.install-jdk-status" ] || exit "$(cat "%s/.install-jdk-status")"\n' "$log" "$ws" "$ws" "$ws" "$ws" > "$ws/scripts/ensure-workspace-requirements.sh"
     printf '%s\n' "$key" > "$ws/policy/jdk-signing-key.txt"
     install 25 && install 27
-    : > "$ws/justfile" && : > "$log" && : > "$sandbox/environments.log"
+    : > "$ws/justfile" && : > "$log" && : > "$sandbox/environments.log" && : > "$sandbox/release-ages.log"
     for repo in svc1 lib2 lib3; do
         mkdir -p "$ws/$repo/gradle/wrapper" "$ws/$repo/.recipes" "$ws/$repo/.fail"
         : > "$ws/$repo/justfile"
@@ -82,6 +82,7 @@ recipe="\$3"
 version=\$(sed -n 's/^toolchainVersion=//p' gradle/gradle-daemon-jvm.properties 2>/dev/null)
 echo "\$(basename "\$PWD") \$recipe \${version:-none}" >> "$log"
 echo "\$(basename "\$PWD") \$recipe \${version:-none} \${JAVA_HOME:-none} \${GRADLE_OPTS:-none} \$(env | grep -c '^ORG_GRADLE_PROJECT_org.gradle.java.installations.auto-detect=false\$')" >> "$sandbox/environments.log"
+echo "\$(basename "\$PWD") \$recipe [\${WORKSPACE_MINIMUM_RELEASE_AGE_SECONDS-unset}][\${WORKSPACE_JVM_MINIMUM_RELEASE_AGE_SECONDS-unset}][\${WORKSPACE_SKIP_RELEASE_AGE_FOR-unset}]" >> "$sandbox/release-ages.log"
 [ -z "\${WORKSPACE_PROBLEMS_REPORTS_DIR:-}" ] || touch "\$WORKSPACE_PROBLEMS_REPORTS_DIR/report-of-\$(basename "\$PWD")-\$recipe-on-\${version:-none}"
 if [ -f ".fail/\$recipe" ] && { [ "\$(cat ".fail/\$recipe")" = any ] || [ "\$(cat ".fail/\$recipe")" = "\$version" ]; }; then echo "\$recipe failed"; exit 1; fi
 if [ -x ".recipes/\$recipe" ]; then exec ".recipes/\$recipe"; fi
@@ -263,6 +264,38 @@ case "$failed_hold" in *"take it now"*) fail "a move held back for a failure say
 [ "$(grep -c '^requirements install-jdk' "$log")" -eq 1 ] && [ "$(printf '%s\n' "$output" | grep -c 'Preparing the move to JDK')" -eq 1 ] || fail "a failed move picks no second candidate: $(cat "$log")"
 case "$output" in *"HELD BACK"*"▸ --skip-release-age-for"*"║    --skip-release-age-for=example/java changed nothing: no update step held it back for its minimum release age in this run"*"UNCHANGED"*) ;; *) fail "a name that let nothing in is listed in its own group: $output" ;; esac
 case "$output" in *"--skip-release-age-for=jdk changed nothing"*) fail "a name that let something in isn't listed as changing nothing: $output" ;; esac
+
+# A failed move's rerun finds the releases the names let in on the first pass already current, so its update lets nothing in: the summary still shows them, and
+# neither name is reported as changing nothing.
+fresh; echo 27 > "$ws/lib2/.fail/build"
+cat >> "$ws/svc1/.recipes/update-all" <<'RECIPE'
+if [ ! -f .first-pass-done ]; then
+    touch .first-pass-done
+    echo "Allowing org.example:library 2.0.0 before its minimum release age: --skip-release-age-for=org.example:library"
+    echo "  Allowing container image pulsar 5.0.4 before its minimum release age: --skip-release-age-for=pulsar"
+fi
+RECIPE
+WORKSPACE_MINIMUM_RELEASE_AGE_SECONDS=$week WORKSPACE_SKIP_RELEASE_AGE_FOR=org.example:library,pulsar run update build
+[ "$exit_code" -eq 0 ] && [ "$(grep -c '^svc1 update-all' "$log")" -eq 2 ] || fail "the failed move reruns every update: $exit_code $(cat "$log")"
+case "$output" in *"OTHER UPDATES"*"▸ svc1"*"║    Allowing org.example:library 2.0.0 before its minimum release age: --skip-release-age-for=org.example:library"*"║    Allowing container image pulsar 5.0.4 before its minimum release age: --skip-release-age-for=pulsar"*"HELD BACK"*) ;; *) fail "the releases the names let in on the first pass stay in the summary: $output" ;; esac
+case "$output" in *"changed nothing"*) fail "a name that let something in on the first pass isn't reported as changing nothing: $output" ;; esac
+
+# Each recipe gets the run's release-age variables on its own command, so a login shell's profile setting them again changes nothing.
+fresh; printf '#!/usr/bin/env bash\nexport WORKSPACE_MINIMUM_RELEASE_AGE_SECONDS=1 WORKSPACE_JVM_MINIMUM_RELEASE_AGE_SECONDS=1 WORKSPACE_SKIP_RELEASE_AGE_FOR=profile\nexec bash -c "$5"\n' > "$sandbox/shims/script"
+WORKSPACE_MINIMUM_RELEASE_AGE_SECONDS=$week WORKSPACE_JVM_MINIMUM_RELEASE_AGE_SECONDS=0 WORKSPACE_SKIP_RELEASE_AGE_FOR=jdk run update build
+grep -qx "lib2 update-all \[$week\]\[0\]\[jdk\]" "$sandbox/release-ages.log" && grep -qx "workspace update-all \[$week\]\[0\]\[jdk\]" "$sandbox/release-ages.log" \
+    || fail "a recipe gets the run's release-age variables whatever the profile sets: $(cat "$sandbox/release-ages.log")"
+
+# A major whose first GA build is young, and whose service's digest of its image is young too, is held for both, and the line names the one flag that takes
+# them all now.
+fresh; young_first_ga
+printf '{"digest":"%s","tag_last_pushed":"%s"}' "$digest27" "$(jq -rn --argjson seconds "$(( $(date -u +%s) - 24 * 60 * 60 ))" '$seconds | todate')" > "$sandbox/served/tag-27.json"
+WORKSPACE_JVM_MINIMUM_RELEASE_AGE_SECONDS=$week run update build
+[ "$(daemon_versions)" = "25 25 25 " ] || fail "a young major with a young digest doesn't move: $(daemon_versions)"
+printf '%s\n' "$output" | grep -Eq '^Holding back JDK 27: its first GA build, jdk-27\+35, is too young: until .* UTC \(published .*; minimum release age 7d\); svc1 has no example/java:27-jre-x digest it may pin until .* UTC \(first carried .*; minimum release age 7d\); to take it now, add --skip-release-age-for=jdk,example/java$' \
+    || fail "a young major with a young digest names every flag that takes it: $output"
+WORKSPACE_JVM_MINIMUM_RELEASE_AGE_SECONDS=$week WORKSPACE_SKIP_RELEASE_AGE_FOR=example/java,jdk run update build
+[ "$exit_code" -eq 0 ] && [ "$(daemon_versions)" = "27 27 27 " ] && [ "$(pin)" = "$pin27" ] || fail "the flag the line names moves the major: $exit_code $(daemon_versions) $(pin)"
 
 # A major with no image tag for a service is held back for that, whatever the names: the tag is checked before the first GA build's age, so the hold never
 # suggests a name that couldn't move the major.

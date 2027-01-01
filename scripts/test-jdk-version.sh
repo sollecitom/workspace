@@ -92,7 +92,11 @@ image_tag_hold_for=""
 adoptium_available_majors() { printf '%s\n' $available; }
 adoptium_jdk_builds() { printf 'jdk-%s+35 %s https://github.com/adoptium/temurin%s-binaries/releases/download/x/a.tar.gz https://github.com/adoptium/temurin%s-binaries/releases/download/x/a.tar.gz.sig\n' "$1" "$(( now - first_ga_age_days * day ))" "$1" "$1"; }
 jdk_candidate_image_tag_hold() { if [ "$2" = "$image_tag_hold_for" ]; then echo "Docker Hub has no example:$2-jre image for $1"; fi; }
-jdk_candidate_image_hold() { if [ "$2" = "$image_hold_for" ]; then echo "$1 has no example:$2-jre digest it may pin yet"; fi; }
+image_age_hold_for=""
+jdk_candidate_image_hold() {
+    if [ "$2" = "$image_hold_for" ]; then echo "$1 has no example:$2-jre digest it may pin yet"; fi
+    if [ "$2" = "$image_age_hold_for" ]; then echo "$1 has no example:$2-jre digest it may pin until later (first carried lately; minimum release age 7d); to take it now, add --skip-release-age-for=example"; fi
+}
 
 # Picks the candidate from JDK 25, capturing it and the lines held back.
 choose() {
@@ -129,6 +133,20 @@ case "$jdk_held_lines" in *"Holding back JDK 26: its first GA build, jdk-26+35, 
 [ "$(printf '%s\n' "$jdk_held_lines" | head -n 1)" = "Holding back JDK 27: its first GA build, jdk-27+35, is too young: until $(release_age_until_time $(( now - 3 * day + 7 * day ))) (published $(release_age_utc_time $(( now - 3 * day ))); minimum release age 7d); to take it now, add --skip-release-age-for=jdk" ] \
     || fail "a major held back for its age ends saying how to take it now: $jdk_held_lines"
 [ -z "$chosen" ] || fail "no major old enough leaves no candidate: '$chosen'"
+
+# A major held for its first GA build's age whose services' digests are young too is held for both, and the line names every flag that takes them now.
+available="27 25"
+image_age_hold_for=27
+choose
+[ "$jdk_held_lines" = "Holding back JDK 27: its first GA build, jdk-27+35, is too young: until $(release_age_until_time $(( now - 3 * day + 7 * day ))) (published $(release_age_utc_time $(( now - 3 * day ))); minimum release age 7d); repo1 has no example:27-jre digest it may pin until later (first carried lately; minimum release age 7d); repo2 has no example:27-jre digest it may pin until later (first carried lately; minimum release age 7d); to take it now, add --skip-release-age-for=jdk,example" ] \
+    || fail "a young major with young digests names every flag that takes it: $jdk_held_lines"
+image_age_hold_for=""
+image_hold_for=27
+choose
+case "$jdk_held_lines" in *"is too young: until "*"; to take it now, add --skip-release-age-for=jdk") ;; *) fail "a digest hold of another kind adds no name: $jdk_held_lines" ;; esac
+case "$jdk_held_lines" in *"pin yet"*) fail "a digest hold of another kind isn't listed as an age hold: $jdk_held_lines" ;; esac
+image_age_hold_for=""
+image_hold_for=""
 
 # A major with no image tag for a service is held back for that, with no word of the name, which couldn't move it: the tag is checked before the age.
 available="27 25"

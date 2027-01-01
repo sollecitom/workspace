@@ -77,7 +77,13 @@ refused() {
 refused "Unknown flag '--fast' (supported: --no-cache, --minimum-release-age=<duration>, --jvm-minimum-release-age=<duration>, --skip-release-age-for=<name>[,<name>…])" "$all" --fast
 refused "Unknown flag '--skip-jvm-release-age'" "$all" --skip-jvm-release-age
 refused "Unknown flag '--no-cache=1'" "$all" --no-cache=1
-refused "Invalid --minimum-release-age '7': use a whole number with a unit (7d, 36h or 90m), or 0 for none" "$all" --minimum-release-age=7
+refused "Invalid --minimum-release-age '7': use a whole number with a unit (7d, 36h or 90m) of at most 115740d, or 0 for none" "$all" --minimum-release-age=7
+# A duration longer than the variables' ten digits of seconds is refused here, not by the update step reading it.
+release_age_parse_flags "$all" --minimum-release-age=115740d --jvm-minimum-release-age=166666666m || fail "the longest durations parse"
+[ "$release_age_flag_minimum_seconds $release_age_flag_jvm_minimum_seconds" = "9999936000 9999999960" ] || fail "the longest durations read as their seconds"
+refused "Invalid --minimum-release-age '115741d'" "$all" --minimum-release-age=115741d
+refused "Invalid --jvm-minimum-release-age '166666667m'" "$all" --jvm-minimum-release-age=166666667m
+refused "Invalid --minimum-release-age '9999999999d'" "$all" --minimum-release-age=9999999999d
 refused "Invalid --jvm-minimum-release-age ''" "$all" --jvm-minimum-release-age=
 refused "--minimum-release-age needs a value, joined by '=': --minimum-release-age=7d" "$all" --minimum-release-age 7d
 refused "--minimum-release-age is given twice ('7d', '7d'); give it once" "$all" --minimum-release-age=7d --minimum-release-age=7d

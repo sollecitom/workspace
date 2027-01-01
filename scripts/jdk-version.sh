@@ -309,7 +309,9 @@ adoptium_jdk_builds() {
 
 # Why the given major can't be the candidate, or nothing when it can; jdk_candidate_image_tag_hold and jdk_candidate_image_hold, which the caller defines,
 # decide whether every service has an image tag for it, and a digest of that tag it may pin. Whether the tag exists is checked before the first GA build's
-# age, so a line saying how to take a young build now never names a major that the flag still couldn't move. Fails on a malformed hold or override.
+# age, so a line saying how to take a young build now never names a major that the flag still couldn't move. A major held for its first GA build's age is
+# checked for its services' digests too, and the line names every flag that takes them all now (jdk_age_hold_with_image_holds). Fails on a malformed hold or
+# override.
 jdk_candidate_hold_reason() {
     local major="$1"
     local modules="$2"
@@ -347,7 +349,7 @@ jdk_candidate_hold_reason() {
     age_hold=$(jdk_release_age_hold "$major" "$release" "$published") && status=0 || status=$?
     [ "$status" -ne 2 ] || return 1
     if [ "$status" -eq 1 ]; then
-        printf 'its first GA build, %s, is too young: %s\n' "$release" "$age_hold"
+        jdk_age_hold_with_image_holds "$release" "$age_hold" "$modules" "$major"
         return 0
     fi
     for repo in $(listed_repos "$modules"); do
@@ -358,6 +360,28 @@ jdk_candidate_hold_reason() {
         fi
     done
     [ "$status" -ne 3 ] || report_jdk_summary_line "$(release_age_allowing_line "JDK build $release" "$jdk_release_age_name")"
+}
+
+# The reason a major is held for its first GA build's age, with each service's digest held for its age too: the line ends with the one flag that takes them all
+# now, naming jdk and each such image, as in --skip-release-age-for=jdk,eclipse-temurin.
+jdk_age_hold_with_image_holds() {
+    local release="$1"
+    local age_hold="$2"
+    local modules="$3"
+    local major="$4"
+    local hint_prefix="; to take it now, add --skip-release-age-for="
+    local names="$jdk_release_age_name" reasons="" repo image_hold name
+
+    for repo in $(listed_repos "$modules"); do
+        image_hold=$(jdk_candidate_image_hold "$repo" "$major")
+        case "$image_hold" in
+            *"$hint_prefix"*)
+                name="${image_hold##*"$hint_prefix"}"
+                case ",$names," in *",$name,"*) ;; *) names="$names,$name" ;; esac
+                reasons="$reasons; ${image_hold%"$hint_prefix"*}" ;;
+        esac
+    done
+    printf 'its first GA build, %s, is too young: %s%s%s%s\n' "$release" "${age_hold%"$hint_prefix"*}" "$reasons" "$hint_prefix" "$names"
 }
 
 # Fails, naming the line, on any malformed jdk line in the holds or the overrides file, whichever major it names, so a damaged line is found on the first run

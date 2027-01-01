@@ -129,9 +129,8 @@ current_digest="$young"
 current_push="$(( now - 2 * day ))"
 rm -f service/"$base_image_digests_file_name"
 hold=$(jdk_candidate_image_hold service 27)
-case "$hold" in "service has no example/java:27-base digest it may pin yet"*) ;; *) fail "a candidate tag with no digest it may pin holds the move: '$hold'" ;; esac
-[ "$hold" = "service has no example/java:27-base digest it may pin yet (JVM minimum release age 7d, or an override in $release_age_overrides_file); to take it now, add --skip-release-age-for=example/java" ] \
-    || fail "a candidate tag held for its digests' age says how to take it now: '$hold'"
+[ "$hold" = "service has no example/java:27-base digest it may pin until $(release_age_until_time $(( now - 2 * day + 7 * day ))) (first carried $(release_age_utc_time $(( now - 2 * day ))); minimum release age 7d); to take it now, add --skip-release-age-for=example/java" ] \
+    || fail "a candidate tag held for its digests' age says until when and how to take it now: '$hold'"
 [ -z "$(WORKSPACE_SKIP_RELEASE_AGE_FOR=example/java jdk_candidate_image_hold service 27)" ] || fail "the name lets the candidate's young digest be pinned"
 resolve_image_reference() { exit 1; }
 hold=$(jdk_candidate_image_hold service 27)
@@ -142,7 +141,6 @@ printf 'image example/java:27-base %s 2999-01-01 the owner moves now\n' "$young"
 rm "$release_age_overrides_file"
 printf '27-base %s %s x\n' "$old" "$(( now - 10 * day ))" > service/"$base_image_digests_file_name"
 [ -z "$(jdk_candidate_image_hold service 27)" ] || fail "an old enough digest lets the service move"
-[ -n "$(jdk_candidate_image_hold service 26)" ] || fail "a major with no tag holds the move"
 [ "$(jdk_candidate_image_tag_hold service 26)" = "Docker Hub has no example/java:26-base image for service" ] || fail "a major with no tag is named before its age is checked"
 [ -z "$(jdk_candidate_image_tag_hold service 27)" ] || fail "a major with a tag passes the tag check"
 base_image_updates_supported() { base_image_update_skip_reason="Docker is not installed"; return 1; }
