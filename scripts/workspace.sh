@@ -21,7 +21,8 @@ base_image_current_param=""
 base_image_candidate_param=""
 base_image_pin_was_present=0
 base_image_update_skip_reason=""
-# A base image digest is pinned only once Docker Hub has carried it this long, so a malicious release can be found and pulled before we pin it.
+# A base image digest is pinned only once Docker Hub has carried it this long, so a malicious release can be found and pulled before we pin it, unless an
+# override or the run's --skip-jvm-release-age (see jdk-version.sh) allows it.
 readonly minimum_base_image_age_days=7
 # Per service repo: every base image digest seen for each tag, with when Docker Hub first carried it.
 readonly base_image_digests_file_name="base-image-digests.txt"
@@ -140,10 +141,18 @@ reset_base_image_state() {
     base_image_update_skip_reason=""
 }
 
+# Runs a mode of ensure-workspace-requirements.sh on the module list. Each JDK build its install held back is kept for the update summary.
 ensure_workspace_requirements() {
     local mode="$1"
+    local held_file line status
     shift
-    bash "$start_dir/scripts/ensure-workspace-requirements.sh" "$mode" "$modules" "$@"
+    held_file=$(mktemp "${TMPDIR:-/tmp}/workspace-jdk-held.XXXXXX")
+    WORKSPACE_JDK_HELD_LINES_FILE="$held_file" bash "$start_dir/scripts/ensure-workspace-requirements.sh" "$mode" "$modules" "$@" && status=0 || status=$?
+    while IFS= read -r line; do
+        keep_jdk_held_line "$line"
+    done < "$held_file"
+    rm -f "$held_file"
+    return "$status"
 }
 
 base_image_updates_supported() {
@@ -400,8 +409,9 @@ active_release_age_override() {
 }
 
 # The reference to pin for a tag: the newest digest Docker Hub first carried at least the minimum release age ago, or one
-# an unexpired override allows; otherwise the reference already pinned. The tag's current digest is recorded on first
-# sight, with Docker Hub's push time when it reports one for that digest, or now. Prints each digest held back on stderr.
+# an unexpired override or the run's --skip-jvm-release-age allows; otherwise the reference already pinned. The tag's current
+# digest is recorded on first sight, with Docker Hub's push time when it reports one for that digest, or now. Prints each
+# digest held back on stderr, saying how to take it now.
 adoptable_image_reference() {
     local repository="$1"
     local tag="$2"
@@ -427,6 +437,7 @@ adoptable_image_reference() {
     while read -r candidate first_carried; do
         [ -n "$candidate" ] || continue
         override=$(active_release_age_override "${repository}:${tag}" "$candidate") || exit 1
+        if [ -z "$override" ] && jvm_release_age_skipped; then override="$skip_jvm_release_age_flag"; fi
         # Adoption is the one explicit branch: a digest is a candidate only when old enough or overridden.
         if [ "$first_carried" -le "$adoptable_until" ] || [ -n "$override" ]; then
             if [ -n "$override" ] && [ "$first_carried" -gt "$adoptable_until" ]; then
@@ -437,7 +448,7 @@ adoptable_image_reference() {
                 chosen_first_carried="$first_carried"
             fi
         else
-            report_held_release "Holding back Java image ${repository}:${tag}@${candidate} until $(iso_time $(( first_carried + minimum_base_image_age_days * 24 * 60 * 60 ))) (first carried $(iso_time "$first_carried"); minimum release age ${minimum_base_image_age_days} days)"
+            report_held_release "Holding back Java image ${repository}:${tag}@${candidate} until $(iso_time $(( first_carried + minimum_base_image_age_days * 24 * 60 * 60 ))) (first carried $(iso_time "$first_carried"); minimum release age ${minimum_base_image_age_days} days); ${jvm_release_age_hint}"
         fi
     done <<< "$recorded"
 
@@ -529,9 +540,10 @@ jdk_candidate_image_hold() {
         return 0
     fi
     pinned=$(property_value "$properties" dockerBaseImageParam)
-    reference=$(cd "$start_dir/$repo" && adoptable_image_reference "$repository" "$tag" "$pinned" 2>/dev/null) || reference=""
-    if [ "${reference%@*}" != "$repository:$tag" ]; then
-        printf '%s has no %s:%s digest it may pin yet (minimum release age %s days, or an override in %s)\n' "$repo" "$repository" "$tag" "$minimum_base_image_age_days" "$release_age_overrides_file"
+    if ! reference=$(cd "$start_dir/$repo" && adoptable_image_reference "$repository" "$tag" "$pinned" 2>/dev/null); then
+        printf "%s's %s:%s digests can't be read\n" "$repo" "$repository" "$tag"
+    elif [ "${reference%@*}" != "$repository:$tag" ]; then
+        printf '%s has no %s:%s digest it may pin yet (minimum release age %s days, or an override in %s); %s\n' "$repo" "$repository" "$tag" "$minimum_base_image_age_days" "$release_age_overrides_file" "$jvm_release_age_hint"
     fi
 }
 
@@ -1314,6 +1326,8 @@ run_execute_pipeline() {
     validate_execute_steps "${steps[@]}"
     validate_workspace_recipes "${steps[@]}"
 
+    # Before the requirements step, whose JDK install reports the builds it holds back.
+    jdk_held_lines=""
     if pipeline_includes_step update "${steps[@]}"; then
         if ! take_lock "$update_lock"; then
             echo "Another \`just update-workspace\` is running (see above); rerun once it finishes" >&2
@@ -1324,7 +1338,6 @@ run_execute_pipeline() {
     elif execute_requires_workspace_requirements "${steps[@]}"; then
         ensure_workspace_requirements check
     fi
-    jdk_held_lines=""
     if pipeline_moves_jdk "${steps[@]}"; then
         prepare_jdk_move
     fi

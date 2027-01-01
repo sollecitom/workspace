@@ -6,6 +6,8 @@ scripts=$(cd "$(dirname "$0")" && pwd)
 sandbox=$(mktemp -d)
 trap 'rm -rf "$sandbox"' EXIT
 cd "$sandbox"
+workspace_root="$sandbox"
+source "$scripts/jdk-version.sh"
 source <(sed -n '/^iso_time()/,/^}/p; /^append_workspace_event()/,/^}/p; /^report_held_release()/,/^}/p; /^recorded_base_image_digests()/,/^}/p; /^record_base_image_digest()/,/^}/p; /^active_release_age_override()/,/^}/p; /^adoptable_image_reference()/,/^}/p' "$scripts/workspace.sh")
 
 minimum_base_image_age_days=7
@@ -39,6 +41,18 @@ held=$(adoptable_image_reference example/java 25-base "$pinned" 2>&1 >/dev/null)
 [ "$(adoptable_image_reference example/java 25-base "$pinned" 2>/dev/null)" = "$pinned" ] || fail "nothing old enough keeps the pin"
 case "$held" in *"Holding back Java image example/java:25-base@$young until"*) ;; *) fail "a held digest is named" ;; esac
 grep -q "^Holding back Java image example/java:25-base@$young until" "$workspace_events_file" || fail "a held digest reaches the update summary"
+case "$held" in *"@$young until "*"; minimum release age 7 days); to take it now, run \`just update-workspace --skip-jvm-release-age\`"*) ;; *) fail "a digest held back for its age says how to take it now: $held" ;; esac
+grep -q "@$young until .*; to take it now, run \`just update-workspace --skip-jvm-release-age\`\$" "$workspace_events_file" || fail "how to take it now reaches the update summary"
+
+# --skip-jvm-release-age pins the newest digest whatever its age, saying so; a malformed override still fails.
+records "$old" "$(( now - 10 * day ))" "$young" "$(( now - 2 * day ))"
+[ "$(WORKSPACE_SKIP_JVM_RELEASE_AGE=1 adoptable_image_reference example/java 25-base "$pinned" 2>/dev/null)" = "example/java:25-base@$current" ] || fail "the flag pins the newest digest"
+allowed=$(WORKSPACE_SKIP_JVM_RELEASE_AGE=1 adoptable_image_reference example/java 25-base "$pinned" 2>&1 >/dev/null)
+case "$allowed" in *"Allowing Java image example/java:25-base@$young before its minimum release age: --skip-jvm-release-age"*) ;; *) fail "a digest the flag allows is reported: $allowed" ;; esac
+case "$allowed" in *"Holding back"*) fail "the flag holds no digest back for its age: $allowed" ;; esac
+printf 'image example/java:25-base %s someday\n' "$young" > "$release_age_overrides_file"
+if ( WORKSPACE_SKIP_JVM_RELEASE_AGE=1 adoptable_image_reference example/java 25-base "$pinned" >/dev/null 2>&1 ); then fail "a malformed override fails with the flag too"; fi
+rm "$release_age_overrides_file"
 
 # A push time Docker Hub doesn't give as a number counts as first seen now, so the digest waits.
 rm "$base_image_digests_file_name"
@@ -75,8 +89,6 @@ if ( adoptable_image_reference example/java 25-base "$pinned" >/dev/null 2>&1 );
 
 # The image follows the JDK version: the tag pinned is <JDK version>-<variant>, read from the repo's daemon file.
 source <(sed -n '/^property_value()/,/^}/p; /^set_property_value()/,/^}/p; /^clear_workspace_events()/,/^}/p; /^reset_base_image_state()/,/^}/p; /^prepare_base_image_policy()/,/^}/p; /^jdk_candidate_image_hold()/,/^}/p' "$scripts/workspace.sh")
-workspace_root="$sandbox"
-source "$scripts/jdk-version.sh"
 resolve_image_reference() { printf '%s:%s@%s\n' "$1" "$2" "$current_digest"; }
 base_image_updates_supported() { return 0; }
 resolve_tag_for_major() { case "$3" in 25|27) printf '%s-%s\n' "$3" "$2" ;; esac; }
@@ -105,6 +117,12 @@ current_push="$(( now - 2 * day ))"
 rm -f service/"$base_image_digests_file_name"
 hold=$(jdk_candidate_image_hold service 27)
 case "$hold" in "service has no example/java:27-base digest it may pin yet"*) ;; *) fail "a candidate tag with no digest it may pin holds the move: '$hold'" ;; esac
+case "$hold" in *"; to take it now, run \`just update-workspace --skip-jvm-release-age\`") ;; *) fail "a candidate tag held for its digests' age says how to take it now: '$hold'" ;; esac
+[ -z "$(WORKSPACE_SKIP_JVM_RELEASE_AGE=1 jdk_candidate_image_hold service 27)" ] || fail "the flag lets the candidate's young digest be pinned"
+resolve_image_reference() { exit 1; }
+hold=$(jdk_candidate_image_hold service 27)
+[ "$hold" = "service's example/java:27-base digests can't be read" ] || fail "a tag whose digests can't be read holds the move, with no word of the flag: '$hold'"
+resolve_image_reference() { printf '%s:%s@%s\n' "$1" "$2" "$current_digest"; }
 printf 'image example/java:27-base %s 2999-01-01 the owner moves now\n' "$young" > "$release_age_overrides_file"
 [ -z "$(jdk_candidate_image_hold service 27)" ] || fail "an override lets the candidate's young digest be pinned"
 rm "$release_age_overrides_file"

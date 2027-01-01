@@ -18,6 +18,22 @@ if validate_workspace_recipes build publish; then exit 1; fi
 printf 'publish:\n    @:\n' >> child/justfile
 validate_workspace_recipes build publish
 
+# update-workspace takes --no-cache and --skip-jvm-release-age alone or together, in either order, and refuses any other flag, naming those it supports.
+update_command() { just --justfile justfile --dry-run update-workspace "$@" 2>&1; }
+[ "$(update_command)" = "just execute update build publish license-audit-compact cleanup" ]
+[ "$(update_command --no-cache)" = "just execute update rebuild publish license-audit-compact cleanup" ]
+[ "$(update_command --skip-jvm-release-age)" = "just WORKSPACE_SKIP_JVM_RELEASE_AGE=1 execute update build publish license-audit-compact cleanup" ]
+[ "$(update_command --no-cache --skip-jvm-release-age)" = "just WORKSPACE_SKIP_JVM_RELEASE_AGE=1 execute update rebuild publish license-audit-compact cleanup" ]
+[ "$(update_command --skip-jvm-release-age --no-cache)" = "just WORKSPACE_SKIP_JVM_RELEASE_AGE=1 execute update rebuild publish license-audit-compact cleanup" ]
+for flags in --skip-jvm-release-ages --no-cache--skip-jvm-release-age "--no-cache --fast"; do
+    if refusal=$(update_command $flags); then exit 1; fi
+    case "$refusal" in *"Unknown flag in '$flags' (supported: --no-cache, --skip-jvm-release-age)"*) ;; *) exit 1 ;; esac
+done
+# Only that flag lifts the age: a value in the caller's environment never reaches a recipe, while the one update-workspace sets on `just execute` does.
+printf '\nshow-jvm-release-age:\n    echo "[$WORKSPACE_SKIP_JVM_RELEASE_AGE]"\n' >> justfile
+[ "$(WORKSPACE_SKIP_JVM_RELEASE_AGE=1 just --justfile justfile show-jvm-release-age)" = "[]" ]
+[ "$(just --justfile justfile WORKSPACE_SKIP_JVM_RELEASE_AGE=1 show-jvm-release-age)" = "[1]" ]
+
 # A failed run puts back only the pin it wrote, and only while the file still holds it; the rest of the file is never touched.
 base_image_current_param="original"
 base_image_candidate_param="candidate"

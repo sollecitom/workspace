@@ -7,6 +7,9 @@ publishable := "gradle-plugins acme-schema-catalogue swissknife pillar lattice"
 non_publishable := "tools examples modulith-example element-service-example"
 all_modules := publishable + " " + non_publishable
 workspace_and_modules := "workspace " + all_modules
+# "1" only in the run `just update-workspace --skip-jvm-release-age` starts, which sets it on its `just execute`; exported here so a value in your shell never
+# reaches the scripts.
+export WORKSPACE_SKIP_JVM_RELEASE_AGE := ""
 
 # Git operations (workspace repo only — for the justfile, CONTEXT.md, analysis files)
 push:
@@ -54,6 +57,9 @@ cleanup:
 #   so a re-run after a failure simply repeats the cheap work and continues.
 # - `--no-cache` means "ignore Gradle's caches": it swaps `build` for `rebuild`
 #   (`clean --rerun-tasks --refresh-dependencies`). It is a clean-room verification, not the daily loop.
+# - `update-workspace --skip-jvm-release-age` adopts, for that run only, JDK builds and Java base image digests published less than
+#   the seven-day minimum release age ago. It lifts the age only: signatures, checksums, holds and every other check still apply, and
+#   other releases keep the age rule. Standing exceptions go in policy/release-age-overrides.txt instead. Flags combine in any order.
 
 # The daily loop: build every repo and publish the producers whose artifacts changed.
 # Deliberately no `pull` and no `cleanup`, to keep the inner loop as short as possible.
@@ -66,8 +72,8 @@ cleanup:
 
 # The maintenance pass: also update external dependency versions and audit licenses.
 # Security scanning is part of `build`/`rebuild` in the repos that produce container images.
-@update-workspace flag="":
-    {{ if flag == "" { "just execute update build publish license-audit-compact cleanup" } else if flag == "--no-cache" { "just execute update rebuild publish license-audit-compact cleanup" } else { error("Unknown flag '" + flag + "' (supported: --no-cache)") } }}
+@update-workspace *flags:
+    {{ if flags !~ "^((--no-cache|--skip-jvm-release-age)( |$))*$" { error("Unknown flag in '" + flags + "' (supported: --no-cache, --skip-jvm-release-age)") } else { "just " + (if flags =~ "--skip-jvm-release-age" { "WORKSPACE_SKIP_JVM_RELEASE_AGE=1 " } else { "" }) + "execute update " + (if flags =~ "--no-cache" { "rebuild" } else { "build" }) + " publish license-audit-compact cleanup" } }}
 
 @execute +steps:
     WORKSPACE_PRODUCERS='{{publishable}}' bash ./scripts/workspace.sh execute '{{workspace_and_modules}}' {{steps}}

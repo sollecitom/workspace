@@ -116,6 +116,7 @@ available="27 26 25"
 choose
 case "$jdk_held_lines" in "Holding back JDK 27: its first GA build, jdk-27+35, is too young: until "*) ;; *) fail "a young major is held back: $jdk_held_lines" ;; esac
 case "$jdk_held_lines" in *"Holding back JDK 26: its first GA build, jdk-26+35, is too young"*) ;; *) fail "every young major is held back: $jdk_held_lines" ;; esac
+case "$(printf '%s\n' "$jdk_held_lines" | head -n 1)" in *"; minimum release age 7 days); to take it now, run \`just update-workspace --skip-jvm-release-age\`") ;; *) fail "a major held back for its age ends saying how to take it now: $jdk_held_lines" ;; esac
 [ -z "$chosen" ] || fail "no major old enough leaves no candidate: '$chosen'"
 
 # An unexpired override of a young first GA build lets its major move; an expired one doesn't.
@@ -129,6 +130,26 @@ choose
 printf 'jdk 27 not-a-release 2999-01-01 reason\n' > "$jdk_release_age_overrides_file"
 if choose_jdk_candidate "$modules" 25 2>/dev/null; then fail "a malformed override fails the run"; fi
 rm "$jdk_release_age_overrides_file"
+
+# --skip-jvm-release-age lets a young first GA build's major move, saying so, and lifts nothing but the age: Gradle's cap and a hold still hold their majors
+# back, with no word of the flag, which wouldn't help them.
+available="28 27 25"
+allowed=$(jdk_held_lines=""; WORKSPACE_SKIP_JVM_RELEASE_AGE=1 choose_jdk_candidate "$modules" 25 2>&1 >/dev/null)
+WORKSPACE_SKIP_JVM_RELEASE_AGE=1 choose
+[ "$chosen" = 27 ] || fail "the flag lets a young major move: '$chosen' ($jdk_held_lines)"
+case "$allowed" in *"Allowing JDK build jdk-27+35 before its minimum release age: --skip-jvm-release-age"*) ;; *) fail "a major the flag lets move is reported: $allowed" ;; esac
+[ "$jdk_held_lines" = "Holding back JDK 28: Gradle 9.9.4 lists Java up to 27 for running Gradle" ] || fail "the flag doesn't lift Gradle's cap: $jdk_held_lines"
+printf 'jdk 27 2999-01-01 Jib fails on 27\n' > "$jdk_holds_file"
+WORKSPACE_SKIP_JVM_RELEASE_AGE=1 choose
+[ -z "$chosen" ] || fail "the flag doesn't lift a hold: '$chosen'"
+case "$jdk_held_lines" in *"Holding back JDK 27: held until 2999-01-01 (Jib fails on 27) in "*) ;; *) fail "a major held with the flag names the hold: $jdk_held_lines" ;; esac
+case "$jdk_held_lines" in *"to take it now"*) fail "a line held back for anything but the age doesn't suggest the flag: $jdk_held_lines" ;; esac
+rm "$jdk_holds_file"
+printf 'jdk 27 not-a-release 2999-01-01 reason\n' > "$jdk_release_age_overrides_file"
+if WORKSPACE_SKIP_JVM_RELEASE_AGE=1 choose_jdk_candidate "$modules" 25 2>/dev/null; then fail "a malformed override fails the run with the flag too"; fi
+rm "$jdk_release_age_overrides_file"
+WORKSPACE_SKIP_JVM_RELEASE_AGE=true choose
+[ -z "$chosen" ] || fail "only the value the justfile sets lifts the age: '$chosen'"
 first_ga_age_days=100
 
 # A malformed jdk line in either policy file fails the run before anything is picked, whichever major it names, even when no newer major is looked at.

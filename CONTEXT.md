@@ -37,6 +37,7 @@ Published internal versions are discovered locally through `mavenLocal()`. Works
 - `just pull-workspace`: pull, build, publish, cleanup
 - `just update-workspace`: update, build, publish, license audit, cleanup
 - all three accept `--no-cache`, which swaps `build` for `rebuild`
+- `update-workspace` also accepts `--skip-jvm-release-age`, which takes JDK builds and Java base image digests younger than the seven-day minimum release age, for that run only, and lifts nothing else (README.md, “Update Everything”); standing exceptions stay in `policy/release-age-overrides.txt`
 - `just execute ...`: explicit workspace pipelines such as `just execute pull update build publish cleanup`
 
 Workflow invariants:

@@ -265,8 +265,9 @@ choose_and_install_jdk_build() {
 }
 
 # The newest build that may be installed, as "release link signature-link": old enough by both Adoptium's time and GitHub's upload time of its archive (the
-# later counts), or allowed by an override. A build no newer than the newest the workspace installed is never installed, so GitHub isn't asked about it.
-# Prints a line for each newer build held back; returns 4 when GitHub can't be read about a build that would be installed.
+# later counts), or allowed by an override or this run's --skip-jvm-release-age. A build no newer than the newest the workspace installed is never installed,
+# so GitHub isn't asked about it, and nor is it when the flag lifts the age, the one thing GitHub's time decides. Reports each newer build held back
+# (report_held_jdk_build); returns 4 when GitHub can't be read about a build that would be installed.
 adoptable_jdk_build() {
     local major="$1"
     local builds="$2"
@@ -281,13 +282,13 @@ adoptable_jdk_build() {
             printf '%s %s %s\n' "$release" "$link" "$signature_link"
             return 0
         fi
-        if [ "$status" -eq 0 ]; then
+        if [ "$status" -eq 0 ] && ! jvm_release_age_skipped; then
             if ! uploaded=$(github_asset_published_epoch "$major" "$release" "${link##*/}"); then
                 echo "GitHub can't be read, so when the archive of JDK build $release was uploaded is unknown" >&2
                 return "$jdk_source_unreachable"
             fi
             if ! [[ "$uploaded" =~ ^[0-9]+$ ]]; then
-                echo "Holding back JDK build $release (GitHub doesn't say when its archive was uploaded, so its age is unknown)" >&2
+                report_held_jdk_build "Holding back JDK build $release (GitHub doesn't say when its archive was uploaded, so its age is unknown); $jvm_release_age_hint"
                 continue
             fi
             [ "$uploaded" -le "$published" ] || published="$uploaded"
@@ -298,8 +299,14 @@ adoptable_jdk_build() {
             printf '%s %s %s\n' "$release" "$link" "$signature_link"
             return 0
         fi
-        echo "Holding back JDK build $release $age_hold" >&2
+        report_held_jdk_build "Holding back JDK build $release $age_hold"
     done <<< "$builds"
+}
+
+# Prints a line holding back a JDK build and, when the update asks for them through WORKSPACE_JDK_HELD_LINES_FILE, adds it to that file for its summary.
+report_held_jdk_build() {
+    echo "$1" >&2
+    [ -z "${WORKSPACE_JDK_HELD_LINES_FILE:-}" ] || printf '%s\n' "$1" >> "$WORKSPACE_JDK_HELD_LINES_FILE"
 }
 
 install_verified_jdk_release() {

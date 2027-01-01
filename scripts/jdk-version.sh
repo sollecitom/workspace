@@ -14,6 +14,12 @@ jdk_release_age_overrides_file="$workspace_root/policy/release-age-overrides.txt
 # A JDK build is adopted only once Adoptium has published it this long, as for every other release the update adopts. The one place this rule is applied is
 # jdk_release_age_hold.
 readonly minimum_jdk_release_age_days=7
+# `just update-workspace --skip-jvm-release-age` lifts the minimum release age of JDK builds (jdk_release_age_hold) and of Java base image digests
+# (adoptable_image_reference in workspace.sh) for that one run, through WORKSPACE_SKIP_JVM_RELEASE_AGE=1, which the justfile sets only then. It lifts the age
+# only: signatures, checksums, holds, Gradle's Java cap and every other check still apply. A line holding back a JDK build or a Java image for its age alone
+# ends with jvm_release_age_hint, saying how to take it now.
+readonly skip_jvm_release_age_flag="--skip-jvm-release-age"
+readonly jvm_release_age_hint="to take it now, run \`just update-workspace $skip_jvm_release_age_flag\`"
 readonly adoptium_api="https://api.adoptium.net/v3"
 # Every request the JDK scripts make stays on HTTPS, redirects included.
 https_only_curl=(curl -fsSL --proto '=https' --proto-redir '=https')
@@ -152,8 +158,14 @@ jdk_release_age_override() {
     done < <(grep -Ev '^[[:space:]]*(#|$)' "$jdk_release_age_overrides_file")
 }
 
-# The one rule for a JDK build's age: nothing, and success, when Adoptium published it at least the minimum release age ago or an override allows it; otherwise
-# when it becomes adoptable, and failure. Fails with status 2 on a malformed override.
+# Whether this run lifts the minimum release age of JDK builds and Java base image digests (see skip_jvm_release_age_flag).
+jvm_release_age_skipped() {
+    [ "${WORKSPACE_SKIP_JVM_RELEASE_AGE:-}" = 1 ]
+}
+
+# The one rule for a JDK build's age: nothing, and success, when Adoptium published it at least the minimum release age ago, or an override or this run's
+# --skip-jvm-release-age allows it; otherwise when it becomes adoptable and how to take it now, and failure. Fails with status 2 on a malformed override, even
+# when the flag is given.
 jdk_release_age_hold() {
     local major="$1"
     local release="$2"
@@ -163,11 +175,12 @@ jdk_release_age_hold() {
     adoptable_at=$(( published + minimum_jdk_release_age_days * 24 * 60 * 60 ))
     [ "$adoptable_at" -gt "$(date -u +%s)" ] || return 0
     override=$(jdk_release_age_override "$major" "$release") || return 2
+    if [ -z "$override" ] && jvm_release_age_skipped; then override="$skip_jvm_release_age_flag"; fi
     if [ -n "$override" ]; then
         echo "Allowing JDK build $release before its minimum release age: $override" >&2
         return 0
     fi
-    printf 'until %s (published %s; minimum release age %s days)\n' "$(jdk_iso_time "$adoptable_at")" "$(jdk_iso_time "$published")" "$minimum_jdk_release_age_days"
+    printf 'until %s (published %s; minimum release age %s days); %s\n' "$(jdk_iso_time "$adoptable_at")" "$(jdk_iso_time "$published")" "$minimum_jdk_release_age_days" "$jvm_release_age_hint"
     return 1
 }
 
@@ -371,6 +384,11 @@ choose_jdk_candidate() {
 # Prints a JDK hold line and keeps it for the update summary.
 hold_jdk_move() {
     echo "$1" >&2
+    keep_jdk_held_line "$1"
+}
+
+# Keeps a JDK hold line for the update summary.
+keep_jdk_held_line() {
     jdk_held_lines="${jdk_held_lines:+$jdk_held_lines
 }$1"
 }
