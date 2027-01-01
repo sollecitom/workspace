@@ -298,4 +298,12 @@ Found in the move's reviews (31 December 2026 to 1 January 2027); low, none done
 3. A takeover guard left by a killed update run must be deleted by hand; the refusal names its path.
 4. A `just stop-gradle-daemons` recipe for the workspace's own daemon registry.
 5. Gradle's auto-provisioned JDKs 21 and 22 in `~/.gradle/jdks` are unused since detection is off for the workspace's builds; the owner decides whether to delete them.
-6. `scripts/test-build-warnings.sh` flakes: the freshness check can drop a report written in the same clock tick, and its bare `[ ]` checks print nothing when they fail. Introduced by the warnings summary; queued as its own fix after the two release-age flags, which change the same scripts.
+6. `scripts/test-build-warnings.sh` failed once, silently, in a run under heavy load (1 January 2027). Not reproduced since: it passed six runs in a row, and the suspected cause is ruled out, as back-to-back writes never shared a timestamp (0 of 200). The test now names the check that fails, so the next failure shows its cause.
+
+## Release-age flags: follow-ups (1 January 2027)
+
+From the flags' reviews; low, none blocking.
+
+1. A stale “Allowing Java image” line after a failed JDK move (from the confirmation of the flags' fix round): not reproduced, either with a library's build failing or with the service's own build failing after its update pinned the candidate's digest, so no fix was made. `scripts/test-jdk-move.sh` guards the behaviour.
+2. gradle-plugins reads the release-age policy when `versionCatalogUpdate` is in the task graph, but version-catalog-update also registers `versionCatalogUpdate<Name>` for each extra catalog in `versionCatalogs`; running one alone would skip that read, and a malformed value would be swallowed as unresolved libraries again. No workspace build declares extra catalogs. Fix if one does: match every `VersionCatalogUpdateTask` in the graph, which also stops configuring the task in builds that don't run it.
+3. What version-catalog-update does when a library and a plugin share one version ref and the age holds one but not the other (from the design review): not checked.
