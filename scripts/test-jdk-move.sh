@@ -280,6 +280,15 @@ WORKSPACE_MINIMUM_RELEASE_AGE_SECONDS=$week WORKSPACE_SKIP_RELEASE_AGE_FOR=org.e
 case "$output" in *"OTHER UPDATES"*"▸ svc1"*"║    Allowing org.example:library 2.0.0 before its minimum release age: --skip-release-age-for=org.example:library"*"║    Allowing container image pulsar 5.0.4 before its minimum release age: --skip-release-age-for=pulsar"*"HELD BACK"*) ;; *) fail "the releases the names let in on the first pass stay in the summary: $output" ;; esac
 case "$output" in *"changed nothing"*) fail "a name that let something in on the first pass isn't reported as changing nothing: $output" ;; esac
 
+# A failed move puts back the candidate's Java image pins, so the digest a name let in for it isn't reported as let in, and the name changed nothing: here the service
+# pins the candidate's digest in its update, then its build fails on the candidate.
+fresh; young_first_ga; echo 27 > "$ws/svc1/.fail/build"
+printf '{"digest":"%s","tag_last_pushed":"%s"}' "$digest27" "$(jq -rn --argjson seconds "$(( $(date -u +%s) - 24 * 60 * 60 ))" '$seconds | todate')" > "$sandbox/served/tag-27.json"
+WORKSPACE_JVM_MINIMUM_RELEASE_AGE_SECONDS=$week WORKSPACE_SKIP_RELEASE_AGE_FOR=example/java,jdk run update build
+[ "$exit_code" -eq 0 ] && [ "$(daemon_versions)" = "25 25 25 " ] || fail "a failed move the names let in puts every repo back: $exit_code $(daemon_versions)"
+case "$output" in *"║    Allowing Java image example/java:27-"*) fail "the candidate's digest put back with the move isn't reported as let in: $output" ;; esac
+case "$output" in *"║    --skip-release-age-for=example/java changed nothing"*) ;; *) fail "a name whose digest was put back with the move changed nothing: $output" ;; esac
+
 # Each recipe gets the run's release-age variables on its own command, so a login shell's profile setting them again changes nothing.
 fresh; printf '#!/usr/bin/env bash\nexport WORKSPACE_MINIMUM_RELEASE_AGE_SECONDS=1 WORKSPACE_JVM_MINIMUM_RELEASE_AGE_SECONDS=1 WORKSPACE_SKIP_RELEASE_AGE_FOR=profile\nexec bash -c "$5"\n' > "$sandbox/shims/script"
 WORKSPACE_MINIMUM_RELEASE_AGE_SECONDS=$week WORKSPACE_JVM_MINIMUM_RELEASE_AGE_SECONDS=0 WORKSPACE_SKIP_RELEASE_AGE_FOR=jdk run update build

@@ -56,6 +56,10 @@ until=$(release_age_until_time $(( $(date -u +%s) + 4 * day + 20 * 3600 + 30 * 6
     = "Holding back Gradle: not upgrading to 9.10.0 (currently 9.9.4) for 4d 21h more, until $until (published x; minimum release age 7d); to take it now, add --skip-release-age-for=gradle" ] \
     || fail "the time left goes before the time a release becomes adoptable: $(release_age_with_time_left "Holding back Gradle until $until (x)")"
 [ "$(release_age_with_time_left "Holding back Gradle until 2000-01-01 10:00 UTC (x)")" = "Holding back Gradle until 2000-01-01 10:00 UTC (already past) (x)" ] || fail "a time already past says so"
+later=$(release_age_until_time $(( $(date -u +%s) + 6 * day + 30 * 60 )))
+[ "$(release_age_with_time_left "Holding back JDK 27: its first GA build, jdk-27+35, is too young: until $until (x); svc1 has no example/java:27-jre-x digest it may pin until $later (y); to take it now, add --skip-release-age-for=jdk,example/java")" \
+    = "Holding back JDK 27: its first GA build, jdk-27+35, is too young: for 4d 21h more, until $until (x); svc1 has no example/java:27-jre-x digest it may pin for 6d 1h more, until $later (y); to take it now, add --skip-release-age-for=jdk,example/java" ] \
+    || fail "a line held for two reasons shows the time left for each: $(release_age_with_time_left "a until $until b until $later c")"
 [ "$(release_age_with_time_left "Holding back JDK 28: Gradle 9.9.4 lists Java up to 27")" = "Holding back JDK 28: Gradle 9.9.4 lists Java up to 27" ] || fail "a line with no time stays as it is"
 
 # Flags: any order, combined, each value once; a refusal says why and names what the command takes.

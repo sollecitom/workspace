@@ -6,6 +6,8 @@ source "$scripts/release-age.sh"
 source <(sed -n '/^sanitize_gradle_output()/,/^}/p; /^append_workspace_event()/,/^}/p; /^release_age_lines()/,/^}/p; /^release_age_lines_of_last_recipe()/,/^}/p; /^arrange_update_summary_lines()/,/^}/p; /^release_age_allowed_lines_kept_for()/,/^}/p; /^keep_release_age_allowed_lines()/,/^}/p; /^module_update_summary()/,/^}/p; /^append_module_summary()/,/^}/p; /^print_summary_lines()/,/^}/p; /^print_update_lines()/,/^}/p; /^print_update_summary()/,/^}/p; /^append_unused_release_age_names()/,/^}/p; /^print_summary_box()/,/^}/p' "$scripts/workspace.sh")
 summary_file=$(mktemp)
 sandbox=$(mktemp -d)
+# workspace.sh declares it at the top; module_update_summary reads it, with nothing kept until a run keeps 'Allowing' lines.
+pipeline_release_age_allowed_file=""
 trap 'unlink "$summary_file"; rm -rf "$sandbox"' EXIT
 
 append_module_summary "$summary_file" workspace "Holding back JDK 28: Gradle 9.9.4 lists Java up to 27 for running Gradle
@@ -135,7 +137,9 @@ printf '%b' '> Task :versionCatalogUpdate\r\n\033[33mHolding back org.example:li
 collect_module_summary() { printf '%s\n' "Dependency org-json: 2 → 3"; }
 jdk_held_lines=""
 jdk_allowed_lines=""
-[ "$(module_update_summary gradle-plugins)" = 'Dependency org-json: 2 → 3
+# Taken into a variable first, so an error inside the summary fails the test instead of only shortening the text compared.
+module_summary=$(module_update_summary gradle-plugins)
+[ "$module_summary" = 'Dependency org-json: 2 → 3
 Holding back org.example:library: not upgrading to 2.0.0 (currently 1.4.0) until 2027-01-02 10:00 UTC (published x); to take it now, add --skip-release-age-for=org.example:library
 Holding back Gradle: not upgrading to 9.10.0 (currently 9.9.4) until later
 Holding back container image pulsar: not upgrading to 5.0.3 (currently 5.0.2) until later

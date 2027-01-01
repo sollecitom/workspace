@@ -114,8 +114,10 @@ release_age_with_time_left() {
         return 0
     fi
     before="${BASH_REMATCH[1]}" time="${BASH_REMATCH[2]}" after="${BASH_REMATCH[3]}"
+    # The match takes the last time; a line holding a release for more than one reason (a JDK major and its image digest) has the earlier ones before it.
+    before=$(release_age_with_time_left "$before")
     if ! until=$(release_age_epoch_of "$time" 2>/dev/null) || ! [[ "$until" =~ ^[0-9]+$ ]]; then
-        printf '%s\n' "$line"
+        printf '%suntil %s UTC%s\n' "$before" "$time" "$after"
     elif left=$(( until - $(date -u +%s) )) && [ "$left" -gt 0 ]; then
         printf '%sfor %s more, until %s UTC%s\n' "$before" "$(release_age_duration_text "$left")" "$time" "$after"
     else

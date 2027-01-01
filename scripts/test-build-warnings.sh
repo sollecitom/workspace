@@ -1,5 +1,7 @@
 #!/usr/bin/env bash
-set -euo pipefail
+set -Eeuo pipefail
+# A failing check says which it was: most are bare tests, which print nothing of their own.
+trap 'echo "test-build-warnings.sh: the check at line $LINENO failed: $BASH_COMMAND" >&2' ERR
 
 scripts=$(cd "$(dirname "$0")" && pwd)
 sandbox=$(mktemp -d)
